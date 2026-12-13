@@ -1,0 +1,1 @@
+{"functions":{"source":"functions"},"firestore":{"rules":"firestore.rules"},"hosting":{"public":".","ignore":["firebase.json",".firebaserc","**/.*","**/node_modules/**","functions/**","scripts/**","README.md","package*.json"]}}
