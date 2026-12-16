@@ -13,6 +13,14 @@ export const DEFAULT_GRADING_SCALE = [
   { grade: 'F',  min: 0,  remark: 'Fail' }
 ];
 
+export const DEFAULT_FEE_PACKAGES = [
+  { id: 'tuition', name: 'Tuition Fee', amount: 2500, billingCycle: 'Monthly', grade: 'All Grades', description: 'Regular monthly classroom tuition' },
+  { id: 'registration', name: 'Registration Fee', amount: 1000, billingCycle: 'Annual', grade: 'All Grades', description: 'Annual student enrollment & registration' },
+  { id: 'transport', name: 'School Transport', amount: 1800, billingCycle: 'Monthly', grade: 'All Grades', description: 'School bus / shuttle service' },
+  { id: 'uniform', name: 'School Uniform', amount: 1500, billingCycle: 'One-Time', grade: 'All Grades', description: 'Standard uniform set' },
+  { id: 'lab_activity', name: 'Lab & Activities', amount: 800, billingCycle: 'Semester', grade: 'All Grades', description: 'Laboratory, library & co-curricular activities' }
+];
+
 export async function getProfile(uid){
   const s = await getDoc(doc(db,'users',uid));
   return s.exists() ? {id:s.id,...s.data()} : null;
@@ -46,6 +54,7 @@ export async function updateSchoolSettings(schoolId,settings){
   if(settings.academicYear !== undefined) payload.academicYear = String(settings.academicYear).trim();
   if(settings.passMark !== undefined) payload.passMark = Number(settings.passMark) || 50;
   if(Array.isArray(settings.gradingScale)) payload.gradingScale = settings.gradingScale;
+  if(Array.isArray(settings.feePackages)) payload.feePackages = settings.feePackages;
   return updateDoc(doc(db,'schools',schoolId),payload);
 }
 

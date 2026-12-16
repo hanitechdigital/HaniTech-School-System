@@ -2,6 +2,7 @@ import {auth,functions} from './firebase.js';
 import {login,logout,watchSession} from './auth.js';
 import {
   DEFAULT_GRADING_SCALE,
+  DEFAULT_FEE_PACKAGES,
   getSchools,getSchool,updateSchoolProfile,updateSchoolSettings,setSchoolActive,
   getSchoolCollection,addSchoolRecord,updateSchoolRecord,deleteSchoolRecord,
   addSchoolRecordsBatch,getSchoolCounts
@@ -55,6 +56,21 @@ function getGradingScale(){
     return [...scale].sort((a,b)=>Number(b.min)-Number(a.min));
   }
   return [...DEFAULT_GRADING_SCALE].sort((a,b)=>Number(b.min)-Number(a.min));
+}
+
+function getFeePackages(){
+  const pkgs = schoolCache?.feePackages;
+  if(Array.isArray(pkgs) && pkgs.length){
+    return pkgs.map((p, i)=>({
+      id: p.id || `pkg_${i+1}`,
+      name: String(p.name || 'Fee Package').trim(),
+      amount: Number(p.amount || 0),
+      billingCycle: String(p.billingCycle || 'Monthly').trim(),
+      grade: String(p.grade || 'All Grades').trim(),
+      description: String(p.description || '').trim()
+    }));
+  }
+  return DEFAULT_FEE_PACKAGES.map(p=>({...p}));
 }
 
 function computeGrade(pct){
@@ -285,6 +301,7 @@ async function renderPage(){
     if(activePage==='dashboard') return schoolDashboard(root);
     if(activePage==='schools') return schoolProfilePage(root);
     if(activePage==='attendance') return attendancePage(root);
+    if(activePage==='payments') return paymentsPage(root);
     if(activePage==='results') return resultsPage(root);
     if(activePage==='reports') return schoolReportsPage(root);
     if(activePage==='settings') return schoolSettingsPage(root);
@@ -821,7 +838,29 @@ async function schoolSettingsPage(root){
   let scale = getGradingScale();
   const editable = canWrite('settings');
 
-  root.innerHTML = welcome('School Settings','Configure your school’s Academic Year, Pass Mark, and Custom Grading Scale.') +
+  let packages = getFeePackages();
+  const renderPkgRows = () => {
+    const tbody = $('#fee-pkg-rows');
+    if(!tbody) return;
+    tbody.innerHTML = packages.map((pkg, idx)=>`<tr>
+      <td><input data-pfield="name" data-idx="${idx}" value="${escapeHTML(pkg.name)}" placeholder="e.g. Tuition Fee" style="max-width:160px;padding:7px 9px;border:1px solid #dfe5ee;border-radius:8px;font-weight:700" ${editable?'':'readonly'}></td>
+      <td><input data-pfield="amount" data-idx="${idx}" type="number" min="0" step="1" value="${Number(pkg.amount||0)}" style="max-width:110px;padding:7px 9px;border:1px solid #dfe5ee;border-radius:8px;font-weight:700" ${editable?'':'readonly'}></td>
+      <td><select data-pfield="billingCycle" data-idx="${idx}" style="padding:7px 9px;border:1px solid #dfe5ee;border-radius:8px" ${editable?'disabled':''}>${['Monthly','Semester','Annual','One-Time'].map(c=>`<option ${pkg.billingCycle===c?'selected':''}>${c}</option>`).join('')}</select></td>
+      <td><input data-pfield="grade" data-idx="${idx}" value="${escapeHTML(pkg.grade||'All Grades')}" placeholder="All Grades or Grade 8" style="max-width:120px;padding:7px 9px;border:1px solid #dfe5ee;border-radius:8px" ${editable?'':'readonly'}></td>
+      ${editable?`<td><button class="btn danger small" data-del-pkg="${idx}">x</button></td>`:''}
+    </tr>`).join('');
+    if(editable){
+      root.querySelectorAll('[data-pfield]').forEach(el=>{
+        const handler = () => { const i = Number(el.dataset.idx); const f = el.dataset.pfield; packages[i][f] = f === 'amount' ? Number(el.value||0) : el.value; };
+        el.oninput = handler; el.onchange = handler;
+      });
+      root.querySelectorAll('[data-del-pkg]').forEach(btn=>{
+        btn.onclick = () => { packages.splice(Number(btn.dataset.delPkg), 1); renderPkgRows(); };
+      });
+    }
+  };
+
+  root.innerHTML = welcome('School Settings','Configure your school Academic Year, Pass Mark, Custom Grading Scale, and Fee Packages.') +
   `<div class="grid two-col">
     <div class="card">
       <div class="card-head"><h3>Grading Scale Configuration</h3>${editable?`<button class="btn secondary small" id="add-grade-row">＋ Add Grade Level</button>`:''}</div>
@@ -842,13 +881,21 @@ async function schoolSettingsPage(root){
       <div class="field"><label>Academic Year</label><input id="set-academic-year" value="${escapeHTML(school.academicYear||'2025/2026 (2018 E.C.)')}" placeholder="e.g. 2025/2026 (2018 E.C.)" ${editable?'':'readonly'}></div>
       <div class="field"><label>Minimum Pass Average (%)</label><input id="set-pass-mark" type="number" min="0" max="100" value="${Number(school.passMark??50)}" ${editable?'':'readonly'}></div>
       <div class="hint">
-        <b>How Grading & Ranking Work:</b><br>
-        • <b>Letter Grade:</b> Computed automatically from the percentage score using your Grading Scale.<br>
-        • <b>Section Rank:</b> Ranks students within the same Grade & Section.<br>
-        • <b>Grade Rank:</b> Ranks students across all sections of the same Grade.<br>
-        • <b>School Rank:</b> Ranks students across the entire school.
+        <b>How Grading and Ranking Work:</b><br>
+        - <b>Letter Grade:</b> Computed automatically from the percentage score using your Grading Scale.<br>
+        - <b>Section Rank:</b> Ranks students within the same Grade and Section.<br>
+        - <b>Grade Rank:</b> Ranks students across all sections of the same Grade.<br>
+        - <b>School Rank:</b> Ranks students across the entire school.
       </div>
     </div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <div class="card-head">
+      <div><h3>Fee Packages and Pricing (ETB)</h3><p class="muted" style="font-size:12px;margin:2px 0 0">Set how much each package costs (Tuition, Registration, Transport, Uniform, etc.). Selecting a package in Fees and Payments auto-fills its fee amount.</p></div>
+      ${editable?`<button class="btn secondary small" id="add-pkg-row">+ Add Fee Package</button>`:''}
+    </div>
+    <div class="table-wrap"><table><thead><tr><th>Package Name</th><th>Amount (ETB)</th><th>Billing Cycle</th><th>Grade</th>${editable?'<th>Remove</th>':''}</tr></thead><tbody id="fee-pkg-rows"></tbody></table></div>
+    ${editable?`<div class="toolbar" style="margin-top:16px"><button class="btn" id="save-fee-packages">Save Fee Packages</button><button class="btn secondary" id="reset-default-pkgs">Reset Default Packages</button></div>`:''}
   </div>`;
 
   const renderRows = () => {
@@ -878,8 +925,17 @@ async function schoolSettingsPage(root){
   };
 
   renderRows();
+  renderPkgRows();
 
   if(editable){
+    $('#add-pkg-row').onclick = () => { packages.push({id: 'pkg_'+Date.now(), name:'Custom Fee', amount:0, billingCycle:'Monthly', grade:'All Grades', description:''}); renderPkgRows(); };
+    $('#reset-default-pkgs').onclick = () => { packages = DEFAULT_FEE_PACKAGES.map(p=>({...p})); renderPkgRows(); toast('Default fee packages loaded (click Save to apply)'); };
+    $('#save-fee-packages').onclick = async () => {
+      const cleaned = packages.map((p, idx)=>({ id: p.id || `pkg_${idx+1}`, name: String(p.name||'').trim(), amount: Number(p.amount||0), billingCycle: String(p.billingCycle||'Monthly').trim(), grade: String(p.grade||'All Grades').trim() || 'All Grades', description: String(p.description||'').trim() })).filter(p=>p.name);
+      if(!cleaned.length) return toast('Please add at least one fee package.');
+      const btn = $('#save-fee-packages'); btn.disabled = true; btn.textContent = 'Saving...';
+      try{ await updateSchoolSettings(id, {feePackages: cleaned}); schoolCache = {...schoolCache, feePackages: cleaned}; packages = cleaned; renderPkgRows(); toast('Fee packages saved'); }catch(e){ toast(e.message); }finally{ btn.disabled = false; btn.textContent = 'Save Fee Packages'; }
+    };
     $('#add-grade-row').onclick = () => {
       scale.push({grade:'NEW', min:0, remark:''});
       renderRows();
@@ -1670,6 +1726,138 @@ async function openStudentReportCard(studentKey, students, results){
 /* =========================================================
    SCHOOL REPORTS PAGE
    ========================================================= */
+async function paymentsPage(root){
+  const id = session.profile.schoolId;
+  const role = session.profile.role;
+  const [payments, students] = await Promise.all([
+    getSchoolCollection(id,'payments',1000),
+    getSchoolCollection(id,'students',500)
+  ]);
+  const writable = canWrite('payments');
+  const deletable = canDelete();
+  const packages = getFeePackages();
+  const grades = [...new Set([...students.map(s=>s.grade), ...payments.map(p=>p.grade)].filter(Boolean))].sort();
+  const feeTypes = [...new Set([...packages.map(p=>p.name), 'Tuition Fee','Registration Fee','School Transport','School Uniform','Lab & Activities'])];
+  const isStudentOrParent = role === 'student' || role === 'parent';
+  const myName = (session.profile?.name || '').toLowerCase();
+  const myAdm = (session.profile?.admissionNo || '').toLowerCase();
+  const baseRows = isStudentOrParent && (myAdm || myName)
+    ? payments.filter(p => (myAdm && String(p.admissionNo||'').toLowerCase() === myAdm) || (myName && String(p.studentName||'').toLowerCase().includes(myName)))
+    : payments;
+  root.innerHTML = welcome('Fees & Payments', 'Manage fee packages and pricing, student balances, payment methods, printable receipts, and Excel/CSV imports.',
+    writable ? `<div class="actions"><button class="btn secondary" id="manage-pkg-btn">Fee Packages (${packages.length})</button><button class="btn secondary" id="import-pay-btn">Import Excel / CSV</button><button class="btn" id="add-pay-btn">+ Record Payment</button></div>`
+             : `<div class="actions"><button class="btn secondary" id="manage-pkg-btn">Fee Packages (${packages.length})</button></div>`
+  ) + `<div class="grid stats" id="pay-stats-grid"></div>
+  <div class="card">
+    <div class="toolbar">
+      <input class="search" id="pay-search" placeholder="Search student, admission no, package or reference...">
+      <select class="filter-select" id="pay-pkg-filter"><option value="">All Fee Packages</option>${feeTypes.map(t=>`<option>${escapeHTML(t)}</option>`).join('')}</select>
+      <select class="filter-select" id="pay-method-filter"><option value="">All Methods</option><option>Cash</option><option>Bank</option><option>Telebirr</option><option>CBE Birr</option><option>Other</option></select>
+      <select class="filter-select" id="pay-status-filter"><option value="">All Statuses</option><option>Paid</option><option>Partial</option><option>Pending</option></select>
+      <select class="filter-select" id="pay-grade-filter"><option value="">All Grades</option>${grades.map(g=>`<option>${escapeHTML(g)}</option>`).join('')}</select>
+      <button class="btn secondary small" id="pay-reset-filters">Reset</button>
+    </div>
+    <div class="table-wrap"><table><thead><tr><th>Date</th><th>Student and Admission</th><th>Grade</th><th>Package and Period</th><th>Package Fee</th><th>Paid Amount</th><th>Balance</th><th>Method</th><th>Status</th><th>Actions</th></tr></thead><tbody id="pay-rows"></tbody></table></div>
+  </div>`;
+  const getFiltered = () => {
+    const q = $('#pay-search').value.toLowerCase(), pkgF = $('#pay-pkg-filter').value, methF = $('#pay-method-filter').value, stF = $('#pay-status-filter').value, grF = $('#pay-grade-filter').value;
+    return baseRows.filter(p => {
+      const st = p.status || (Number(p.balance||0) > 0 ? 'Partial' : 'Paid');
+      const matchQ = `${p.studentName||''} ${p.admissionNo||''} ${p.feeType||p.packageName||''} ${p.period||''} ${p.reference||''}`.toLowerCase().includes(q);
+      return matchQ && (!pkgF || (p.feeType||p.packageName||'')===pkgF) && (!methF || (p.method||'')===methF) && (!stF || st===stF) && (!grF || (p.grade||'')===grF);
+    }).sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+  };
+  const drawStatsAndTable = () => {
+    const filtered = getFiltered();
+    const paidSum = filtered.reduce((acc,p)=>acc+Number(p.amount||0),0);
+    const balSum = filtered.reduce((acc,p)=>{
+      const pkgFee = Number(p.packageAmount ?? p.expectedAmount ?? 0);
+      const explicitBal = p.balance!==undefined && p.balance!=='' ? Number(p.balance) : null;
+      return acc + (explicitBal!==null ? explicitBal : (pkgFee>0 ? Math.max(0, pkgFee-Number(p.amount||0)) : 0));
+    },0);
+    const byMethod = {Cash:0, Bank:0, Telebirr:0};
+    filtered.forEach(p=>{ const m=p.method||'Cash'; if(m in byMethod) byMethod[m]+=Number(p.amount||0); });
+    $('#pay-stats-grid').innerHTML = stat('ETB', formatMoney(paidSum), `Collected (${filtered.length} records)`) + stat('BAL', formatMoney(balSum), 'Outstanding Balance') + stat('TB', formatMoney(byMethod.Telebirr), 'Telebirr Collected') + stat('CB', formatMoney(byMethod.Cash+byMethod.Bank), `Cash: ${formatMoney(byMethod.Cash)} | Bank: ${formatMoney(byMethod.Bank)}`);
+    $('#pay-rows').innerHTML = filtered.map(p=>{
+      const paidAmt = Number(p.amount||0), pkgFee = Number(p.packageAmount ?? p.expectedAmount ?? paidAmt);
+      const bal = p.balance!==undefined && p.balance!=='' ? Number(p.balance) : Math.max(0, pkgFee-paidAmt);
+      const st = p.status || (bal>0 ? (paidAmt>0 ? 'Partial' : 'Pending') : 'Paid');
+      const pillCls = st==='Paid' ? '' : (st==='Partial' ? 'warn' : 'off');
+      const pkgLabel = p.feeType || p.packageName || 'General Fee';
+      return `<tr><td>${escapeHTML(p.date||'—')}</td><td><b>${escapeHTML(p.studentName||'—')}</b><br><span class="muted">${escapeHTML(p.admissionNo||'No ID')}</span></td><td>${escapeHTML(p.grade||'—')}</td><td><b>${escapeHTML(pkgLabel)}</b>${p.period?`<br><span class="muted">${escapeHTML(p.period)}</span>`:''}</td><td>${pkgFee>0?formatMoney(pkgFee):'—'}</td><td><b style="color:var(--green)">${formatMoney(paidAmt)}</b></td><td><b style="color:${bal>0?'var(--red)':'var(--muted)'}">${formatMoney(bal)}</b></td><td>${escapeHTML(p.method||'Cash')}${p.reference?`<br><span class="muted">${escapeHTML(p.reference)}</span>`:''}</td><td><span class="pill ${pillCls}">${escapeHTML(st)}</span></td><td class="actions"><button class="btn secondary small" data-receipt="${p.id}">Receipt</button>${writable?`<button class="btn secondary small" data-edit-pay="${p.id}">Edit</button>`:''}${deletable?`<button class="btn danger small" data-del-pay="${p.id}">Delete</button>`:''}</td></tr>`;
+    }).join('') || `<tr><td colspan="10" class="empty">No fee payment records found.</td></tr>`;
+    root.querySelectorAll('[data-receipt]').forEach(btn=>btn.onclick=()=>{ const rec=payments.find(x=>x.id===btn.dataset.receipt); if(rec) openPaymentReceiptModal(rec); });
+    if(writable) root.querySelectorAll('[data-edit-pay]').forEach(btn=>btn.onclick=()=>{ const rec=payments.find(x=>x.id===btn.dataset.editPay); if(rec) openPaymentModal(rec); });
+    if(deletable) root.querySelectorAll('[data-del-pay]').forEach(btn=>btn.onclick=async()=>{ if(!confirm('Delete this payment record?')) return; try{ await deleteSchoolRecord(id,'payments',btn.dataset.delPay); const idx=payments.findIndex(x=>x.id===btn.dataset.delPay); if(idx>-1) payments.splice(idx,1); drawStatsAndTable(); toast('Payment deleted'); }catch(e){toast(e.message);} });
+  };
+  const openPaymentModal = (existing=null) => {
+    const isEdit = !!existing;
+    const currentPkg = existing?.feeType || existing?.packageName || (packages[0]?.name || 'Tuition Fee');
+    const currentPkgAmt = existing?.packageAmount ?? existing?.expectedAmount ?? (packages.find(x=>x.name===currentPkg)?.amount ?? existing?.amount ?? 0);
+    const m = modal(isEdit ? 'Edit Fee Payment' : 'Record Student Fee Payment', `<form id="payment-form">
+      ${students.length && !isEdit ? `<div class="field"><label>Select Student</label><select id="pay-pick-student"><option value="">-- Choose registered student or enter below --</option>${students.map(s=>`<option value="${s.id}">${escapeHTML(s.fullName)} (${escapeHTML(s.admissionNo||'No ID')} - ${escapeHTML(s.grade||'')} ${escapeHTML(s.section||'')})</option>`).join('')}</select></div>` : ''}
+      <div class="form-row"><div class="field"><label>Student Name *</label><input name="studentName" id="pf-name" required value="${escapeHTML(existing?.studentName||'')}"></div><div class="field"><label>Admission Number</label><input name="admissionNo" id="pf-adm" value="${escapeHTML(existing?.admissionNo||'')}"></div></div>
+      <div class="form-row"><div class="field"><label>Grade / Section</label><input name="grade" id="pf-grade" value="${escapeHTML(existing?.grade||'')}"></div><div class="field"><label>Billing Period / Month / Semester</label><input name="period" value="${escapeHTML(existing?.period||'')}"></div></div>
+      <div class="form-row"><div class="field"><label>Fee Package / Type *</label><select name="feeType" id="pf-pkg">${packages.map(p=>`<option value="${escapeHTML(p.name)}" data-amt="${Number(p.amount||0)}" ${currentPkg===p.name?'selected':''}>${escapeHTML(p.name)} (${Number(p.amount||0).toLocaleString()} ETB - ${escapeHTML(p.billingCycle)})</option>`).join('')}${!packages.some(p=>p.name===currentPkg)?`<option value="${escapeHTML(currentPkg)}" data-amt="${Number(currentPkgAmt||0)}" selected>${escapeHTML(currentPkg)}</option>`:''}</select></div><div class="field"><label>Package Fee Amount (ETB)</label><input name="packageAmount" id="pf-pkg-amt" type="number" min="0" step="0.01" value="${Number(currentPkgAmt||0)}"></div></div>
+      <div class="form-row"><div class="field"><label>Paid Amount (ETB) *</label><input name="amount" id="pf-paid" type="number" min="0" step="0.01" required value="${existing?.amount ?? currentPkgAmt ?? ''}"></div><div class="field"><label>Remaining Balance (ETB)</label><input id="pf-bal-preview" readonly value="0 ETB"></div></div>
+      <div class="form-row"><div class="field"><label>Payment Method *</label><select name="method">${['Cash','Bank','Telebirr','CBE Birr','Other'].map(mt=>`<option ${(existing?.method||'Telebirr')===mt?'selected':''}>${mt}</option>`).join('')}</select></div><div class="field"><label>Payment Status</label><select name="status" id="pf-status">${['Paid','Partial','Pending'].map(st=>`<option ${(existing?.status||'Paid')===st?'selected':''}>${st}</option>`).join('')}</select></div></div>
+      <div class="form-row"><div class="field"><label>Payment Date *</label><input name="date" type="date" required value="${existing?.date || todayISO()}"></div><div class="field"><label>Receipt / Transaction Reference</label><input name="reference" value="${escapeHTML(existing?.reference||'')}"></div></div>
+    </form>`);
+    const pickStu = $('#pay-pick-student', m.root);
+    if(pickStu) pickStu.onchange = ()=>{ const st=students.find(x=>x.id===pickStu.value); if(!st) return; $('#pf-name',m.root).value=st.fullName||''; $('#pf-adm',m.root).value=st.admissionNo||''; $('#pf-grade',m.root).value=`${st.grade||''}${st.section?' '+st.section:''}`.trim(); };
+    const recalcBal = (autoFillPaid=false) => {
+      const selOpt = $('#pf-pkg', m.root)?.selectedOptions?.[0];
+      if(autoFillPaid && selOpt && selOpt.dataset.amt !== undefined){ const pkgVal=Number(selOpt.dataset.amt||0); $('#pf-pkg-amt',m.root).value=pkgVal; if(!isEdit) $('#pf-paid',m.root).value=pkgVal; }
+      const pkgAmt = Number($('#pf-pkg-amt', m.root).value || 0), paidAmt = Number($('#pf-paid', m.root).value || 0), bal = Math.max(0, pkgAmt - paidAmt);
+      $('#pf-bal-preview', m.root).value = formatMoney(bal);
+      if(!isEdit){ const stEl=$('#pf-status',m.root); if(paidAmt<=0 && pkgAmt>0) stEl.value='Pending'; else if(bal>0) stEl.value='Partial'; else stEl.value='Paid'; }
+    };
+    $('#pf-pkg', m.root).onchange = () => recalcBal(!isEdit);
+    $('#pf-pkg-amt', m.root).oninput = () => recalcBal(false);
+    $('#pf-paid', m.root).oninput = () => recalcBal(false);
+    recalcBal(false);
+    m.save.onclick = async () => {
+      const f = $('#payment-form', m.root);
+      if(!f.reportValidity()) return;
+      const raw = Object.fromEntries(new FormData(f));
+      const amount = Number(raw.amount || 0), packageAmount = Number(raw.packageAmount || amount), balance = Math.max(0, packageAmount - amount);
+      const status = raw.status || (balance > 0 ? (amount > 0 ? 'Partial' : 'Pending') : 'Paid');
+      const payload = { studentName:String(raw.studentName||'').trim(), admissionNo:String(raw.admissionNo||'').trim(), grade:String(raw.grade||'').trim(), period:String(raw.period||'').trim(), feeType:String(raw.feeType||'Tuition Fee').trim(), packageAmount, amount, balance, status, method:String(raw.method||'Cash').trim(), date:String(raw.date||todayISO()).trim(), reference:String(raw.reference||'').trim() };
+      try{ if(isEdit){ await updateSchoolRecord(id,'payments',existing.id,payload); Object.assign(existing,payload); toast('Payment updated'); } else { const ref=await addSchoolRecord(id,'payments',payload); payments.unshift({id:ref.id,...payload}); toast('Payment recorded'); } m.close(); drawStatsAndTable(); }catch(e){toast(e.message);}
+    };
+  };
+  $('#manage-pkg-btn').onclick = () => {
+    const m = modal('School Fee Packages and Pricing (ETB)', `<p class="muted" style="font-size:12px;margin-top:0">Configured fee packages for this school. Edit in <b>Settings -> Fee Packages and Pricing</b>.</p><div class="table-wrap"><table><thead><tr><th>Package Name</th><th>Billing Cycle</th><th>Grade</th><th>Amount (ETB)</th></tr></thead><tbody>${packages.map(p=>`<tr><td><b>${escapeHTML(p.name)}</b></td><td>${escapeHTML(p.billingCycle)}</td><td>${escapeHTML(p.grade||'All Grades')}</td><td><b>${formatMoney(p.amount)}</b></td></tr>`).join('')}</tbody></table></div>`, {hideSave:true, extraButtons:`<button class="btn" type="button" id="go-pkg-settings">Configure Packages in Settings</button>`});
+    $('#go-pkg-settings', m.root).onclick = () => { m.close(); navigate('settings'); };
+  };
+  $('#pay-search').oninput = drawStatsAndTable;
+  $('#pay-pkg-filter').onchange = drawStatsAndTable;
+  $('#pay-method-filter').onchange = drawStatsAndTable;
+  $('#pay-status-filter').onchange = drawStatsAndTable;
+  $('#pay-grade-filter').onchange = drawStatsAndTable;
+  $('#pay-reset-filters').onclick = () => { $('#pay-search').value=''; $('#pay-pkg-filter').value=''; $('#pay-method-filter').value=''; $('#pay-status-filter').value=''; $('#pay-grade-filter').value=''; drawStatsAndTable(); };
+  if(writable){
+    $('#add-pay-btn').onclick = () => openPaymentModal(null);
+    $('#import-pay-btn').onclick = () => openBulkImportModal({
+      title: 'Fee Payments', collection: 'payments',
+      fieldDefs: [{key:'studentName',label:'Student Name',type:'text',required:true},{key:'admissionNo',label:'Admission No',type:'text',required:false},{key:'grade',label:'Grade',type:'text',required:false},{key:'feeType',label:'Fee Package',type:'text',required:false},{key:'period',label:'Period / Month',type:'text',required:false},{key:'packageAmount',label:'Package Fee (ETB)',type:'number',required:false},{key:'amount',label:'Paid Amount (ETB)',type:'number',required:true},{key:'method',label:'Method',type:'text',required:false},{key:'date',label:'Date',type:'text',required:false},{key:'reference',label:'Reference',type:'text',required:false}],
+      sampleRow: {studentName:'Selamawit Tadesse', admissionNo:'ADM-2025-01', grade:'Grade 8', feeType:'Tuition Fee', period:'Meskerem', packageAmount:2500, amount:2500, method:'Telebirr', date:todayISO(), reference:'TXN-98765'},
+      transformRow: (row) => { const paid=Number(row.amount||0), pkgAmt=Number(row.packageAmount||paid), bal=Math.max(0,pkgAmt-paid); return {...row, feeType:row.feeType||'Tuition Fee', packageAmount:pkgAmt, amount:paid, balance:bal, status:bal>0?(paid>0?'Partial':'Pending'):'Paid', method:row.method||'Cash', date:row.date||todayISO()}; },
+      onImported: async () => { const refreshed=await getSchoolCollection(id,'payments',1000); payments.length=0; payments.push(...refreshed); drawStatsAndTable(); }
+    });
+  }
+  drawStatsAndTable();
+}
+
+function openPaymentReceiptModal(rec){
+  const school = schoolCache || {};
+  const paidAmt = Number(rec.amount||0), pkgFee = Number(rec.packageAmount ?? rec.expectedAmount ?? paidAmt);
+  const bal = rec.balance!==undefined && rec.balance!=='' ? Number(rec.balance) : Math.max(0, pkgFee-paidAmt);
+  const st = rec.status || (bal>0 ? (paidAmt>0 ? 'Partial' : 'Pending') : 'Paid');
+  const m = modal(`Official Payment Receipt - ${rec.studentName || 'Student'}`, `<div id="print-area"><div class="report-card-sheet" style="max-width:680px;margin:0 auto"><div class="rc-header"><div class="rc-school">${school.logoUrl?`<img src="${escapeHTML(school.logoUrl)}" alt="Logo">`:`<div class="brand-mark">${escapeHTML((school.name||'HY').slice(0,2).toUpperCase())}</div>`}<div><h2>${escapeHTML(school.name||'HaniTech Partner School')}</h2><p>${escapeHTML(school.address||'')} ${school.phone?' - '+escapeHTML(school.phone):''}</p></div></div><div class="rc-badge"><strong>FEE RECEIPT</strong><span>Ref: ${escapeHTML(rec.reference||rec.id||'—')}</span></div></div><div class="rc-meta"><div><span>Student Name</span><strong>${escapeHTML(rec.studentName||'—')}</strong></div><div><span>Admission No.</span><strong>${escapeHTML(rec.admissionNo||'—')}</strong></div><div><span>Grade</span><strong>${escapeHTML(rec.grade||'—')}</strong></div><div><span>Payment Date</span><strong>${escapeHTML(rec.date||'—')}</strong></div><div><span>Fee Package / Type</span><strong>${escapeHTML(rec.feeType||rec.packageName||'General Fee')}</strong></div><div><span>Period</span><strong>${escapeHTML(rec.period||'—')}</strong></div><div><span>Payment Method</span><strong>${escapeHTML(rec.method||'Cash')}</strong></div><div><span>Status</span><strong>${escapeHTML(st)}</strong></div></div><table class="rc-table"><thead><tr><th>Description</th><th>Amount (ETB)</th></tr></thead><tbody><tr><td>Package / Expected Fee</td><td>${formatMoney(pkgFee)}</td></tr><tr class="rc-summary-row"><td>Amount Paid</td><td>${formatMoney(paidAmt)}</td></tr><tr><td>Remaining Balance</td><td>${formatMoney(bal)}</td></tr></tbody></table><div class="rc-sign"><div>Finance / Cashier Signature</div><div>School Stamp and Date</div><div>Payer / Guardian</div></div></div></div>`, {wide:true, hideSave:true, extraButtons:`<button class="btn" type="button" id="do-print-receipt">Print Receipt</button>`});
+  $('#do-print-receipt', m.root).onclick = () => window.print();
+}
+
 async function schoolReportsPage(root){
   const id = session.profile.schoolId;
   const [students, teachers, classes, attendance, results, payments, expenses, payroll] = await Promise.all([
@@ -1868,7 +2056,7 @@ const SAMPLE_ROWS = {
   classes: {name:'Grade 8', section:'A', capacity:45},
   subjects: {name:'Mathematics', code:'MATH-08', grade:'Grade 8'},
   exams: {name:'Final Exam', semester:'Semester 1', grade:'Grade 8', date:todayISO()},
-  payments: {studentName:'Selamawit Tadesse', admissionNo:'ADM-2025-01', amount:2500, method:'Telebirr', date:todayISO(), reference:'TXN-98765'},
+  payments: {studentName:'Selamawit Tadesse', admissionNo:'ADM-2025-01', grade:'Grade 8', feeType:'Tuition Fee', period:'Meskerem', packageAmount:2500, amount:2500, method:'Telebirr', date:todayISO(), reference:'TXN-98765'},
   expenses: {description:'Laboratory Supplies', category:'Academics', amount:4200, date:todayISO()},
   payroll: {staffName:'Dawit Mekonnen', month:'Meskerem / September', amount:14500, status:'Paid'}
 };
