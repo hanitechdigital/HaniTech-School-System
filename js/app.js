@@ -2026,14 +2026,20 @@ const SAMPLE_ROWS = {
 }
 
 watchSession((s,error)=>{
-  loading.hidden=true;
-  app.hidden=false;
-  if(error){showLogin(error.message);return;}
-  if(!s){showLogin();return;}
-  session=s;
-  schoolCache=null;
-  activePage='dashboard';
-  shell();
+  try{
+    if(loading){ loading.hidden=true; loading.style.display='none'; }
+    if(app){ app.hidden=false; }
+    if(error){showLogin(error.message);return;}
+    if(!s){showLogin();return;}
+    session=s;
+    schoolCache=null;
+    activePage='dashboard';
+    shell();
+  }catch(err){
+    if(loading){ loading.hidden=true; loading.style.display='none'; }
+    if(app){ app.hidden=false; }
+    showLogin(err?.message || 'Unexpected error while opening workspace.');
+  }
 });
 
 function showLogin(message=''){

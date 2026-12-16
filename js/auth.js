@@ -3,4 +3,27 @@ import {signInWithEmailAndPassword,signOut,onAuthStateChanged} from 'https://www
 import {getProfile} from './data.js';
 export const login=(email,password)=>signInWithEmailAndPassword(auth,email,password);
 export const logout=()=>signOut(auth);
-export function watchSession(callback){return onAuthStateChanged(auth,async user=>{if(!user)return callback(null,null);try{const profile=await getProfile(user.uid);if(!profile||profile.active!==true){await signOut(auth);return callback(null,new Error('Your account is inactive or its user profile is missing. Contact your school administrator.'))}callback({user,profile},null)}catch(e){callback(null,e)}})}
+
+function withTimeout(promise, ms, label){
+  let timer;
+  const timeout = new Promise((_, reject)=>{
+    timer = setTimeout(()=>reject(new Error(`${label} timed out. Please check your connection and try again.`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(()=>clearTimeout(timer));
+}
+
+export function watchSession(callback){
+  return onAuthStateChanged(auth, async user=>{
+    if(!user) return callback(null, null);
+    try{
+      const profile = await withTimeout(getProfile(user.uid), 12000, 'Loading profile');
+      if(!profile || profile.active !== true){
+        await signOut(auth).catch(()=>{});
+        return callback(null, new Error('Your account is inactive or its user profile is missing. Contact your school administrator.'));
+      }
+      callback({user, profile}, null);
+    }catch(e){
+      callback(null, e);
+    }
+  });
+}
