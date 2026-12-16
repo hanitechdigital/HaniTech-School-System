@@ -430,6 +430,15 @@ function openBulkImportModal({title, collection, fieldDefs, sampleRow, transform
       const errors = [];
 
       rawRows.forEach((rawObj, index) => {
+        const firstVal = String(Object.values(rawObj)[0] ?? '').trim().toLowerCase();
+        const reqKeys = fieldDefs.filter(x=>x.required).map(x=>x.key);
+        const hasAnyReq = reqKeys.some(k=>{
+          const m = new Map();
+          Object.entries(rawObj).forEach(([rk,rv])=>m.set(normalizeHeader(rk), rv));
+          return String(m.get(normalizeHeader(k)) ?? '').trim() !== '';
+        });
+        if(firstVal === 'total' && !hasAnyReq) return;
+
         const rowNum = index + 2;
         const normMap = new Map();
         Object.entries(rawObj).forEach(([k,v])=>{
@@ -449,8 +458,9 @@ function openBulkImportModal({title, collection, fieldDefs, sampleRow, transform
             break;
           }
           if(f.type === 'number'){
-            const num = val === '' ? 0 : Number(val);
-            if(Number.isNaN(num)){
+            const cleanNumStr = val.replace(/,/g, '').replace(/[^0-9.-]/g, '');
+            const num = val === '' ? 0 : Number(cleanNumStr);
+            if(cleanNumStr === '' && val !== '' || Number.isNaN(num)){
               rowErr = `Row ${rowNum}: "${f.label}" must be a valid number.`;
               break;
             }
