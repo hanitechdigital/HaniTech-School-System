@@ -1,0 +1,51 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+    function userProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function isSuperAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userProfile().role == 'super_admin'
+        && userProfile().active == true;
+    }
+    function isActiveSchoolMember(schoolId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userProfile().active == true
+        && userProfile().schoolId == schoolId;
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isSuperAdmin());
+      // User roles, school assignments and active status are provisioned by trusted Admin SDK code.
+      allow write: if false;
+    }
+
+    match /schools/{schoolId} {
+      allow read: if isSuperAdmin() || isActiveSchoolMember(schoolId);
+      allow create, delete: if false;
+      allow update: if isSuperAdmin()
+        || (isActiveSchoolMember(schoolId)
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['name', 'email', 'phone', 'address', 'logoUrl', 'updatedAt'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.email is string
+          && request.resource.data.email.size() > 0);
+    }
+
+    match /schoolData/{schoolId}/{collectionName}/{recordId} {
+      allow read, create, update, delete: if isSuperAdmin() || isActiveSchoolMember(schoolId);
+    }
+
+    // Deny access to all other documents unless explicitly allowed above.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

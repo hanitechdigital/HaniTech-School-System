@@ -6,6 +6,7 @@ A responsive multi-school (multi-tenant) school management starter built with HT
 - HaniTech Super Admin workspace and school directory
 - Secure callable Cloud Function to create a school and its first School Admin
 - School-specific workspace and scoped student, teacher, class, subject, attendance, exam, result, payment, expense and payroll records
+- School Admin School Profile editor for school name, contact email, phone, address and optional logo URL
 - Firebase Authentication email/password sign-in
 - Firestore rules enforcing schoolId separation and server-only role provisioning
 - Responsive mobile/desktop layout
