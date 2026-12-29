@@ -1631,6 +1631,8 @@ async function openStudentReportCard(studentKey, students, results){
           </div>
         </div>
 
+        <div class="rc-identity">
+        ${st.photo ? `<img class="rc-photo" src="${escapeHTML(st.photo)}" alt="Student photo">` : ''}
         <div class="rc-meta">
           <div><span>Student Full Name</span><strong>${escapeHTML(st.fullName||'—')}</strong></div>
           <div><span>Admission Number</span><strong>${escapeHTML(st.admissionNo||'—')}</strong></div>
@@ -1638,6 +1640,7 @@ async function openStudentReportCard(studentKey, students, results){
           <div><span>Gender</span><strong>${escapeHTML(st.gender||'—')}</strong></div>
           <div><span>Guardian Contact</span><strong>${escapeHTML(st.guardianPhone||'—')}</strong></div>
           <div><span>Final Promotion Status</span><strong style="color:${promoted?'var(--green)':'var(--red)'}">${promoted ? 'PROMOTED' : 'DETAINED / REVIEW'}</strong></div>
+        </div>
         </div>
 
         <table class="rc-table">
@@ -2032,6 +2035,31 @@ const configs={
   }
 };
 
+// Shrinks a chosen image to a small JPEG (3:4 crop) so it fits inside the Firestore record.
+async function resizePhoto(file){
+  const url = URL.createObjectURL(file);
+  try{
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const w = 240, h = 320;
+    const scale = Math.max(w/img.naturalWidth, h/img.naturalHeight);
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0,0,w,h);
+    const dw = img.naturalWidth*scale, dh = img.naturalHeight*scale;
+    ctx.drawImage(img, (w-dw)/2, (h-dh)/2, dw, dh);
+    return canvas.toDataURL('image/jpeg', 0.75);
+  }catch{
+    throw new Error('Could not read this image. Please choose a JPG or PNG photo.');
+  }finally{
+    URL.revokeObjectURL(url);
+  }
+}
+
 async function recordsPage(root,page){
   const cfg=configs[page]||configs.students;
   const id=session.profile.schoolId;
@@ -2045,6 +2073,7 @@ async function recordsPage(root,page){
   ]);
   if(page==='students') allStudents = rows;
 
+  const hasPhoto = page==='students' || page==='teachers';
   const hasAmount = cfg.fields.some(f=>f[0]==='amount');
   const hasGrade = cfg.fields.some(f=>f[0]==='grade');
   const uniqueGrades = hasGrade ? [...new Set(rows.map(r=>r.grade).filter(Boolean))].sort() : [];
@@ -2099,7 +2128,32 @@ const SAMPLE_ROWS = {
       </div>`;
     }).join('');
 
-    const m=modal(`${isEdit?'Edit':'Add'} ${cfg.title} Record`,`<form id="record-form">${formFields}</form>`);
+    const photoField = hasPhoto ? `<div class="field">
+      <label>Photo (optional)</label>
+      <img id="photo-preview" class="photo-preview" alt="Photo preview" hidden>
+      <input type="file" id="photo-input" accept="image/*">
+      <button class="btn secondary small" type="button" id="photo-remove" hidden>Remove photo</button>
+    </div>` : '';
+
+    const m=modal(`${isEdit?'Edit':'Add'} ${cfg.title} Record`,`<form id="record-form">${photoField}${formFields}</form>`);
+    let photo = existing?.photo || '';
+    if(hasPhoto){
+      const input=$('#photo-input',m.root), preview=$('#photo-preview',m.root), remove=$('#photo-remove',m.root);
+      const showPhoto=()=>{
+        preview.hidden=remove.hidden=!photo;
+        if(photo) preview.src=photo;
+      };
+      input.onchange=async()=>{
+        const file=input.files?.[0];
+        if(!file) return;
+        m.save.disabled=true;
+        try{ photo=await resizePhoto(file); showPhoto(); }
+        catch(e){ input.value=''; toast(e.message); }
+        finally{ m.save.disabled=false; }
+      };
+      remove.onclick=()=>{ photo=''; input.value=''; showPhoto(); };
+      showPhoto();
+    }
     m.save.onclick=async()=>{
       const f=$('#record-form',m.root);
       if(!f.reportValidity()) return;
@@ -2112,6 +2166,7 @@ const SAMPLE_ROWS = {
           data[key] = String(raw[key]||'').trim();
         }
       }
+      if(hasPhoto) data.photo = photo;
       try{
         if(isEdit){
           await updateSchoolRecord(id,cfg.collection,existing.id,data);
@@ -2147,6 +2202,7 @@ const SAMPLE_ROWS = {
     $('#record-rows').innerHTML=filtered.map(r=>`<tr>
       ${cfg.fields.map(([k,,type])=>{
         const val = r[k] ?? '—';
+        if(hasPhoto && k==='fullName') return `<td>${r.photo?`<img class="photo-thumb" src="${escapeHTML(r.photo)}" alt="">`:''}${escapeHTML(val)}</td>`;
         if(k==='amount' && val!=='—') return `<td><b>${formatMoney(val)}</b></td>`;
         if(k==='status' && val!=='—') return `<td><span class="pill ${val==='Paid'?'':'warn'}">${escapeHTML(val)}</span></td>`;
         return `<td>${escapeHTML(val)}</td>`;
