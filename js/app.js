@@ -30,7 +30,7 @@ const menu=[
   ['expenses','↗','Expenses'],
   ['payroll','＄','Payroll'],
   ['reports','▥','Reports'],
-  ['users','👤','Staff Accounts'],
+  ['users','👤','Accounts'],
   ['settings','⚙','Settings']
 ];
 
@@ -40,7 +40,7 @@ const ROLE_MENUS = {
   registrar: ['dashboard','students','teachers','classes','subjects','attendance','results'],
   finance: ['dashboard','students','payments','expenses','payroll'],
   teacher: ['dashboard','students','classes','subjects','attendance','exams','results'],
-  // Student and parent accounts need record linking before they can see school data.
+  // Family accounts see only their own students, through the myPortal function.
   student: ['dashboard'],
   parent: ['dashboard']
 };
@@ -317,7 +317,7 @@ async function renderPage(){
       schoolCache = await getSchool(session.profile.schoolId).catch(()=>null);
     }
     if(!(ROLE_MENUS[session.profile.role]||[]).includes(activePage)) return root.innerHTML=welcome('Access restricted','Your role does not have access to this section.');
-    if(session.profile.role==='student'||session.profile.role==='parent') return root.innerHTML=welcome('Welcome','Student and parent access is not available yet.');
+    if(session.profile.role==='student'||session.profile.role==='parent') return portalPage(root);
     if(activePage==='dashboard') return schoolDashboard(root);
     if(activePage==='schools') return schoolProfilePage(root);
     if(activePage==='attendance') return attendancePage(root);
@@ -725,23 +725,43 @@ function superSettingsPage(root){
 }
 
 /* =========================================================
-   STAFF ACCOUNTS (SCHOOL ADMIN ONLY)
+   STUDENT AND PARENT PORTAL
    ========================================================= */
-const STAFF_ROLE_LABELS = {registrar:'Registrar', finance:'Finance', teacher:'Teacher'};
+async function portalPage(root){
+  const {data} = await httpsCallable(functions,'myPortal')();
+  const table = (heads,rows,empty)=>`<div class="table-wrap"><table><thead><tr>${heads.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(v=>`<td>${escapeHTML(v)}</td>`).join('')}</tr>`).join('')||`<tr><td colspan="${heads.length}" class="empty">${empty}</td></tr>`}</tbody></table></div>`;
+  const rankText = r => r ? `${r.rank} / ${r.total}` : '—';
+  root.innerHTML = welcome(`Welcome, ${escapeHTML(session.profile.name||'')}`, escapeHTML(data.schoolName)) + (data.students.map(s=>`
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head"><h3>${escapeHTML(s.fullName)} · ${escapeHTML(s.grade)} ${escapeHTML(s.section)} · ${escapeHTML(s.admissionNo)}</h3></div>
+      <p>${s.rank ? `Average <b>${s.rank.avg.toFixed(1)}%</b> · Section rank ${rankText(s.rank.sectionRank)} · Grade rank ${rankText(s.rank.gradeRank)}` : 'Rankings have not been calculated yet.'}</p>
+      <p>Attendance: ${Object.entries(s.attendance).map(([k,v])=>`${k} <b>${v}</b>`).join(' · ')}</p>
+      <h4>Results</h4>
+      ${table(['Subject','Semester','Exam','Score'], s.results.map(r=>[r.subject,r.semester,r.exam,`${r.score} / ${r.maxScore}`]), 'No results yet.')}
+      <h4>Payments</h4>
+      ${table(['Date','Fee','Period','Paid','Balance'], s.payments.map(p=>[p.date,p.feeType,p.period,formatMoney(p.amount),formatMoney(p.balance)]), 'No payments recorded.')}
+    </div>`).join('') || '<div class="card empty">No student is linked to this account. Contact the school.</div>');
+}
+
+/* =========================================================
+   ACCOUNTS (SCHOOL ADMIN ONLY)
+   ========================================================= */
+const MANAGED_ROLE_LABELS = {registrar:'Registrar', finance:'Finance', teacher:'Teacher', student:'Student', parent:'Parent'};
+let accountEmail = '';
 
 async function usersPage(root){
-  const users = (await getSchoolUsers(session.profile.schoolId))
+  const users = (await getSchoolUsers(session.profile.schoolId,accountEmail))
     .sort((a,b)=>String(a.name||'').localeCompare(String(b.name||'')));
 
-  root.innerHTML = welcome('Staff Accounts','Create sign-ins for your registrar, finance staff and teachers.','<button class="btn" id="add-user">＋ Add Account</button>') +
-  `<div class="card"><div class="table-wrap"><table>
+  root.innerHTML = welcome('Accounts','Create sign-ins for staff, students and parents. Staff are listed; find a student or parent by email.','<button class="btn" id="add-user">＋ Add Account</button>') +
+  `<div class="card"><div class="toolbar"><input class="search" id="account-email" type="email" placeholder="Find an account by email, then press Enter" value="${escapeHTML(accountEmail)}"></div><div class="table-wrap"><table>
     <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
     <tbody>${users.map(u=>`<tr>
       <td><b>${escapeHTML(u.name||'')}</b></td>
       <td>${escapeHTML(u.email||'')}</td>
-      <td>${escapeHTML(STAFF_ROLE_LABELS[u.role] || String(u.role||'').replaceAll('_',' '))}</td>
+      <td>${escapeHTML(MANAGED_ROLE_LABELS[u.role] || String(u.role||'').replaceAll('_',' '))}</td>
       <td><span class="pill ${u.active?'':'off'}">${u.active?'Active':'Inactive'}</span></td>
-      <td class="actions">${u.role==='teacher'?`<button class="btn secondary small" data-classes="${escapeHTML(u.id)}">Classes (${(u.classIds||[]).length})</button>`:''}${STAFF_ROLE_LABELS[u.role]?`
+      <td class="actions">${u.role==='teacher'?`<button class="btn secondary small" data-classes="${escapeHTML(u.id)}">Classes (${(u.classIds||[]).length})</button>`:''}${MANAGED_ROLE_LABELS[u.role]?`
         <button class="btn secondary small" data-reset="${escapeHTML(u.email||'')}">Send password reset</button>
         <button class="btn small ${u.active?'danger':'secondary'}" data-uid="${escapeHTML(u.id)}" data-active="${!u.active}">${u.active?'Deactivate':'Activate'}</button>`:'—'}</td>
     </tr>`).join('')||'<tr><td colspan="5" class="empty">No accounts yet.</td></tr>'}</tbody>
@@ -759,6 +779,7 @@ async function usersPage(root){
     }catch(e){ b.disabled=false; toast(e.message); }
   });
   $('#add-user').onclick=showCreateUser;
+  $('#account-email').onchange=e=>{ accountEmail=e.target.value.trim().toLowerCase(); renderPage(); };
   root.querySelectorAll('[data-classes]').forEach(b=>b.onclick=()=>showAssignClasses(users.find(u=>u.id===b.dataset.classes)));
 }
 
@@ -783,12 +804,15 @@ async function showAssignClasses(teacher){
 }
 
 function showCreateUser(){
-  const m=modal('Add staff account',`<form id="user-form">
+  const m=modal('Add account',`<form id="user-form">
     <div class="field"><label>Full name *</label><input name="name" required maxlength="100"></div>
     <div class="field"><label>Email *</label><input name="email" type="email" required></div>
-    <div class="field"><label>Role *</label><select name="role">${Object.entries(STAFF_ROLE_LABELS).map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select></div>
+    <div class="field"><label>Role *</label><select name="role">${Object.entries(MANAGED_ROLE_LABELS).map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select></div>
+    <div class="field" id="admission-field" hidden><label>Student admission number(s) *</label><input name="admissionNos" placeholder="For a parent, separate several with commas"></div>
     <div class="field"><label>Temporary password * (min 8 characters)</label><input name="password" type="password" minlength="8" required autocomplete="new-password"></div>
   </form>`);
+  const role=m.root.querySelector('[name="role"]');
+  role.onchange=()=>{ $('#admission-field',m.root).hidden=!['student','parent'].includes(role.value); };
   m.save.onclick=async()=>{
     const f=$('#user-form',m.root);
     if(!f.reportValidity()) return;
@@ -2480,6 +2504,7 @@ watchSession((s,error)=>{
     setClassScope(s.profile.role==='teacher' ? (s.profile.classIds||[]) : null);
     schoolCache=null;
     activePage='dashboard';
+    if(s.profile.mustChangePassword && s.profile.role!=='super_admin') return showChangePassword();
     shell();
   }catch(err){
     if(loading){ loading.hidden=true; loading.style.display='none'; }
@@ -2487,6 +2512,33 @@ watchSession((s,error)=>{
     showLogin(err?.message || 'Unexpected error while opening workspace.');
   }
 });
+
+function showChangePassword(){
+  app.innerHTML=`<div class="login-shell"><section class="login-panel" style="grid-column:1/-1"><div class="login-box">
+    <div class="brand-mark">HY</div><h2>Choose your own password</h2><p>Your account still uses a temporary password.</p>
+    <form id="password-form">
+      <div class="field"><label>New password (min 8 characters)</label><input name="password" type="password" minlength="8" required autocomplete="new-password"></div>
+      <div class="field"><label>Repeat new password</label><input name="repeat" type="password" minlength="8" required autocomplete="new-password"></div>
+      <div class="error" id="password-error"></div>
+      <button class="btn" type="submit">Save password</button>
+      <button class="btn secondary" type="button" id="password-logout">Sign out</button>
+    </form>
+  </div></section></div>`;
+  $('#password-logout').onclick=()=>logout();
+  $('#password-form').onsubmit=async e=>{
+    e.preventDefault();
+    const f=e.currentTarget, button=f.querySelector('[type="submit"]'), password=f.password.value;
+    if(password!==f.repeat.value) return $('#password-error').textContent='The passwords do not match.';
+    button.disabled=true;
+    try{
+      await httpsCallable(functions,'changeTemporaryPassword')({password});
+      // Changing the password ends the old session, so sign in again with the new one.
+      const email=session.user.email;
+      await logout();
+      await login(email,password);
+    }catch(err){ button.disabled=false; $('#password-error').textContent=err.message; }
+  };
+}
 
 function showLogin(message=''){
   app.innerHTML=`<div class="login-shell">

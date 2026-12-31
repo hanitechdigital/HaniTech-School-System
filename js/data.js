@@ -1,7 +1,7 @@
 import {db} from './firebase.js';
 import {DEFAULT_ACADEMIC_YEAR,NEEDS_STUDENT,MAY_HAVE_STUDENT,yearKey,classKey,admissionOf,linkFields,sheetId,attendanceRows} from './links.js';
 import {
-  collection,doc,getDoc,getDocs,query,where,orderBy,limit,addDoc,updateDoc,deleteDoc,serverTimestamp,writeBatch,deleteField,startAfter,startAt,endAt,getCountFromServer,getAggregateFromServer,sum,count
+  collection,doc,getDoc,getDocs,query,where,orderBy,limit,addDoc,updateDoc,deleteDoc,serverTimestamp,writeBatch,deleteField,startAfter,startAt,endAt,getCountFromServer,getAggregateFromServer,sum,count,arrayUnion,arrayRemove
 } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
 
 export const DEFAULT_GRADING_SCALE = [
@@ -120,6 +120,10 @@ function sheetWrites(schoolId,records){
   return {singles, sheets:[...sheets].map(([id,data])=>[rec(schoolId,'attendance',id),{...data,updatedAt:serverTimestamp()},{merge:true}])};
 }
 
+// Adds or removes students on a class roster. The security rules check attendance against it.
+const roster = (schoolId,classId,change,ids) =>
+  [rec(schoolId,'rosters',classId),{studentIds:change(...ids),updatedAt:serverTimestamp()},{merge:true}];
+
 // The enrollment records which class a student was in for a given academic year.
 function enrollment(schoolId,yearId,studentId,student){
   return [rec(schoolId,'enrollments',`${yearId}_${studentId}`),
@@ -133,6 +137,8 @@ export async function addSchoolRecord(schoolId,name,data){
     const yearId = await currentYear(schoolId), ref = doc(col(schoolId,name)), batch = writeBatch(db);
     batch.set(ref,{...data,admissionNo,classId:classKey(data.grade,data.section),createdAt:serverTimestamp()});
     batch.set(...enrollment(schoolId,yearId,ref.id,data));
+    const classId = classKey(data.grade,data.section);
+    if(classId) batch.set(...roster(schoolId,classId,arrayUnion,[ref.id]));
     await batch.commit();
     return ref;
   }
@@ -161,6 +167,10 @@ export async function updateSchoolRecord(schoolId,name,recordId,data){
     const yearId = await currentYear(schoolId), batch = writeBatch(db);
     batch.update(rec(schoolId,name,recordId),{...data,admissionNo,classId:classKey(data.grade,data.section),updatedAt:serverTimestamp()});
     batch.set(...enrollment(schoolId,yearId,recordId,data));
+    const classId = classKey(data.grade,data.section);
+    const before = (await getDoc(rec(schoolId,name,recordId))).data()?.classId;
+    if(before && before !== classId) batch.set(...roster(schoolId,before,arrayRemove,[recordId]));
+    if(classId) batch.set(...roster(schoolId,classId,arrayUnion,[recordId]));
     return batch.commit();
   }
   let links = {};
@@ -174,6 +184,8 @@ export async function updateSchoolRecord(schoolId,name,recordId,data){
 export async function deleteSchoolRecord(schoolId,name,recordId){
   if(name === 'students'){
     const batch = writeBatch(db);
+    const before = (await getDoc(rec(schoolId,name,recordId))).data()?.classId;
+    if(before) batch.set(...roster(schoolId,before,arrayRemove,[recordId]));
     batch.delete(rec(schoolId,name,recordId));
     batch.delete(rec(schoolId,'enrollments',`${await currentYear(schoolId)}_${recordId}`));
     return batch.commit();
@@ -215,14 +227,18 @@ export async function addSchoolRecordsBatch(schoolId,name,records){
 
   // Each student is two writes. For teachers the rules read one student per row, and a batch
   // allows 20 such reads, so their batches are small.
-  const chunkSize = name === 'students' ? 225 : classScope ? 15 : 450;
+  const chunkSize = name === 'students' ? 160 : classScope ? 15 : 450;
   for(let i=0; i<prepared.length; i+=chunkSize){
-    const batch = writeBatch(db);
+    const batch = writeBatch(db), joined = new Map();
     for(const item of prepared.slice(i, i+chunkSize)){
       const ref = doc(col(schoolId,name));
       batch.set(ref,{...item,createdAt:serverTimestamp()});
-      if(name === 'students') batch.set(...enrollment(schoolId,yearId,ref.id,item));
+      if(name === 'students'){
+        batch.set(...enrollment(schoolId,yearId,ref.id,item));
+        if(item.classId) joined.set(item.classId,[...(joined.get(item.classId)||[]),ref.id]);
+      }
     }
+    for(const [classId,ids] of joined) batch.set(...roster(schoolId,classId,arrayUnion,ids));
     await batch.commit();
   }
 }
@@ -239,8 +255,10 @@ export async function getSchoolCounts(schoolId,names=['students','teachers','cla
   return out;
 }
 
-export async function getSchoolUsers(schoolId){
-  const s = await getDocs(query(collection(db,'users'),where('schoolId','==',schoolId),limit(500)));
+// Staff are listed in full; family accounts can number thousands, so they are found by email.
+export async function getSchoolUsers(schoolId,email=''){
+  const filter = email ? where('email','==',email) : where('role','in',['school_admin','registrar','finance','teacher']);
+  const s = await getDocs(query(collection(db,'users'),where('schoolId','==',schoolId),filter,limit(500)));
   return s.docs.map(d=>({id:d.id,...d.data()}));
 }
 

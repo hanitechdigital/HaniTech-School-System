@@ -25,7 +25,8 @@ service cloud.firestore {
     }
     // Role of an active member of an active school, otherwise 'none'.
     function schoolRole(schoolId) {
-      return belongsToSchool(schoolId) && schoolIsActive(schoolId) ? userProfile().role : 'none';
+      return belongsToSchool(schoolId) && schoolIsActive(schoolId)
+        && userProfile().get('mustChangePassword', false) != true ? userProfile().role : 'none';
     }
 
     // Keep the next three functions in step with js/permissions.js.
@@ -41,21 +42,25 @@ service cloud.firestore {
     function isOwnSheet(recordId, data) {
       return inMyClasses(data) && recordId == data.date + '_' + data.classId;
     }
+    // Students whose status is added or changed must be on that class's roster.
+    function onRoster(schoolId, classId, ids) {
+      return ids.hasOnly(get(/databases/$(database)/documents/schoolData/$(schoolId)/rosters/$(classId)).data.studentIds);
+    }
     function classScoped(name) {
       return name in ['students', 'attendance', 'results', 'summaries'];
     }
     function canRead(role, name) {
-      return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects', 'teachers', 'attendance', 'exams', 'results', 'summaries'])
+      return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects', 'teachers', 'attendance', 'exams', 'results', 'summaries', 'rosters'])
         || (role == 'finance' && name in ['students', 'classes', 'payments', 'expenses', 'payroll'])
         || (role == 'teacher' && name in ['classes', 'subjects', 'exams']);
     }
     function canCreateOrUpdate(role, name) {
-      return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects'])
+      return (role == 'registrar' && name in ['rosters', 'enrollments', 'students', 'classes', 'subjects'])
         || (role == 'finance' && name in ['expenses', 'payroll'])
         || (role == 'teacher' && name == 'exams');
     }
     function canDelete(role, name) {
-      return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects'])
+      return (role == 'registrar' && name in ['rosters', 'enrollments', 'students', 'classes', 'subjects'])
         || (role == 'finance' && name in ['expenses', 'payroll']);
     }
 
@@ -96,7 +101,8 @@ service cloud.firestore {
         || (schoolRole(schoolId) == 'teacher' && collectionName == 'results'
           && inMyClasses(request.resource.data) && matchesStudent(schoolId, request.resource.data))
         || (schoolRole(schoolId) == 'teacher' && collectionName == 'attendance'
-          && isOwnSheet(recordId, request.resource.data))
+          && isOwnSheet(recordId, request.resource.data)
+          && onRoster(schoolId, request.resource.data.classId, request.resource.data.entries.keys()))
         // Finance records payments but cannot change or remove them afterwards.
         || (schoolRole(schoolId) == 'finance' && collectionName == 'payments');
       allow update: if isSuperAdmin()
@@ -106,7 +112,9 @@ service cloud.firestore {
           && inMyClasses(resource.data) && inMyClasses(request.resource.data)
           && matchesStudent(schoolId, request.resource.data))
         || (schoolRole(schoolId) == 'teacher' && collectionName == 'attendance'
-          && isOwnSheet(recordId, resource.data) && isOwnSheet(recordId, request.resource.data));
+          && isOwnSheet(recordId, resource.data) && isOwnSheet(recordId, request.resource.data)
+          && onRoster(schoolId, request.resource.data.classId,
+            request.resource.data.entries.diff(resource.data.entries).affectedKeys()));
       allow delete: if isSuperAdmin()
         || schoolRole(schoolId) == 'school_admin'
         || canDelete(schoolRole(schoolId), collectionName);

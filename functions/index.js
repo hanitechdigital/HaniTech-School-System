@@ -19,7 +19,8 @@ exports.createSchoolWithAdmin=onCall({region:'us-central1',cors:true},async requ
 });
 
 // Accounts a School Admin may manage. Admin accounts are only provisioned by HaniTech.
-const STAFF_ROLES=['registrar','finance','teacher'];
+const FAMILY_ROLES=['student','parent'];
+const MANAGED_ROLES=['registrar','finance','teacher',...FAMILY_ROLES];
 async function requireSchoolAdmin(request){
   if(!request.auth)throw new HttpsError('unauthenticated','Sign in first.');
   const p=(await db.doc(`users/${request.auth.uid}`).get()).data();
@@ -31,9 +32,20 @@ async function requireSchoolAdmin(request){
 exports.createSchoolUser=onCall({region:'us-central1',cors:true},async request=>{
   const admin=await requireSchoolAdmin(request);
   const d=request.data||{};for(const k of ['name','email','role','password']){if(typeof d[k]!=='string'||!d[k].trim())throw new HttpsError('invalid-argument',`${k} is required.`)}
-  if(!STAFF_ROLES.includes(d.role))throw new HttpsError('invalid-argument','Role must be registrar, finance or teacher.');
+  if(!MANAGED_ROLES.includes(d.role))throw new HttpsError('invalid-argument','Role must be registrar, finance, teacher, student or parent.');
   if(d.password.length<8)throw new HttpsError('invalid-argument','Password must be at least 8 characters.');
   const email=d.email.trim().toLowerCase(),name=d.name.trim();let user;
+  // Family accounts are tied to students by admission number.
+  const studentIds=[];
+  if(FAMILY_ROLES.includes(d.role)){
+    const numbers=String(d.admissionNos||'').split(',').map(x=>x.trim()).filter(Boolean);
+    if(!numbers.length||numbers.length>(d.role==='student'?1:10))throw new HttpsError('invalid-argument',d.role==='student'?'Enter one admission number.':'Enter 1 to 10 admission numbers.');
+    for(const n of numbers){
+      const found=await db.collection(`schoolData/${admin.schoolId}/students`).where('admissionNo','==',n).limit(1).get();
+      if(found.empty)throw new HttpsError('not-found',`No student has admission number "${n}".`);
+      studentIds.push(found.docs[0].id);
+    }
+  }
   try{user=await getAuth().createUser({email,password:d.password,displayName:name});}
   catch(e){
     if(e.code==='auth/email-already-exists')throw new HttpsError('already-exists','An account with this email already exists.');
@@ -41,7 +53,7 @@ exports.createSchoolUser=onCall({region:'us-central1',cors:true},async request=>
     throw new HttpsError('internal','Could not create the account.');
   }
   try{
-    await db.doc(`users/${user.uid}`).set({name,email,role:d.role,schoolId:admin.schoolId,schoolName:admin.schoolName||'',active:true,createdAt:FieldValue.serverTimestamp(),createdBy:request.auth.uid,mustChangePassword:true});
+    await db.doc(`users/${user.uid}`).set({name,email,role:d.role,schoolId:admin.schoolId,...(studentIds.length?{studentIds}:{}),schoolName:admin.schoolName||'',active:true,createdAt:FieldValue.serverTimestamp(),createdBy:request.auth.uid,mustChangePassword:true});
   }catch(e){await getAuth().deleteUser(user.uid).catch(()=>{});throw new HttpsError('internal','Could not create the account.');}
   return {uid:user.uid};
 });
@@ -50,7 +62,7 @@ exports.setSchoolUserActive=onCall({region:'us-central1',cors:true},async reques
   const d=request.data||{};
   if(typeof d.uid!=='string'||!d.uid||d.uid.includes('/')||typeof d.active!=='boolean')throw new HttpsError('invalid-argument','uid and active are required.');
   const ref=db.doc(`users/${d.uid}`),p=(await ref.get()).data();
-  if(!p||p.schoolId!==admin.schoolId||!STAFF_ROLES.includes(p.role))throw new HttpsError('permission-denied','You can only manage staff accounts in your own school.');
+  if(!p||p.schoolId!==admin.schoolId||!MANAGED_ROLES.includes(p.role))throw new HttpsError('permission-denied','You can only manage accounts in your own school.');
   // The profile flag is what the security rules check, so change it first when disabling.
   if(!d.active)await ref.update({active:false,updatedAt:FieldValue.serverTimestamp()});
   await getAuth().updateUser(d.uid,{disabled:!d.active});
@@ -84,4 +96,44 @@ exports.calculateRankings=onCall({region:'us-central1',cors:true,timeoutSeconds:
   for(const d of old.docs)if(!kept.has(d.id))writer.delete(d.ref);
   await writer.close();
   return {students:summaries.length};
+});
+
+// Replaces a temporary password. The flag is cleared only here, after the password really changed.
+exports.changeTemporaryPassword=onCall({region:'us-central1',cors:true},async request=>{
+  if(!request.auth)throw new HttpsError('unauthenticated','Sign in first.');
+  const password=request.data&&request.data.password;
+  if(typeof password!=='string'||password.length<8)throw new HttpsError('invalid-argument','Password must be at least 8 characters.');
+  const ref=db.doc(`users/${request.auth.uid}`),p=(await ref.get()).data();
+  if(!p||p.active!==true||p.mustChangePassword!==true)throw new HttpsError('failed-precondition','No password change is required.');
+  await getAuth().updateUser(request.auth.uid,{password});
+  await ref.update({mustChangePassword:false,updatedAt:FieldValue.serverTimestamp()});
+  return {ok:true};
+});
+
+// Students and parents never read school collections directly: this returns only their own students' records.
+exports.myPortal=onCall({region:'us-central1',cors:true},async request=>{
+  if(!request.auth)throw new HttpsError('unauthenticated','Sign in first.');
+  const p=(await db.doc(`users/${request.auth.uid}`).get()).data();
+  if(!p||p.active!==true||!FAMILY_ROLES.includes(p.role)||p.mustChangePassword===true)throw new HttpsError('permission-denied','Not available for this account.');
+  const school=(await db.doc(`schools/${p.schoolId}`).get()).data();
+  if(!school||school.active!==true)throw new HttpsError('permission-denied','This school account is deactivated.');
+  const root=`schoolData/${p.schoolId}`,yearId=yearKey(school.academicYear);
+  const own=async(name,id)=>(await db.collection(`${root}/${name}`).where('studentId','==',id).get()).docs.map(d=>d.data()).filter(x=>x.yearId===yearId);
+  const students=await Promise.all((p.studentIds||[]).slice(0,10).map(async id=>{
+    const s=(await db.doc(`${root}/students/${id}`).get()).data();
+    if(!s)return null;
+    const [results,payments,summary,sheets]=await Promise.all([
+      own('results',id),own('payments',id),
+      db.doc(`${root}/summaries/${yearId}_${id}`).get(),
+      db.collection(`${root}/attendance`).where('classId','==',s.classId||'-').get()
+    ]);
+    const attendance={Present:0,Absent:0,Late:0,Excused:0};
+    for(const d of sheets.docs){const x=d.data(),e=x.entries&&x.entries[id];if(e&&x.yearId===yearId&&e.status in attendance)attendance[e.status]++;}
+    const rank=summary.data()&&summary.data().ALL;
+    return {fullName:s.fullName||'',admissionNo:s.admissionNo||'',grade:s.grade||'',section:s.section||'',attendance,
+      rank:rank?{avg:rank.avg,sectionRank:rank.sectionRank,gradeRank:rank.gradeRank,schoolRank:rank.schoolRank}:null,
+      results:results.map(r=>({subject:r.subject||'',semester:r.semester||'',exam:r.exam||'',score:r.score,maxScore:r.maxScore})),
+      payments:payments.map(x=>({date:x.date||'',feeType:x.feeType||'',period:x.period||'',amount:x.amount||0,balance:x.balance||0}))};
+  }));
+  return {schoolName:school.name||'',students:students.filter(Boolean)};
 });
