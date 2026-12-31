@@ -13,11 +13,35 @@ service cloud.firestore {
         && userProfile().role == 'super_admin'
         && userProfile().active == true;
     }
-    function isActiveSchoolMember(schoolId) {
+    // An active user assigned to this school (the school itself may be deactivated).
+    function belongsToSchool(schoolId) {
       return signedIn()
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && userProfile().active == true
         && userProfile().schoolId == schoolId;
+    }
+    function schoolIsActive(schoolId) {
+      return get(/databases/$(database)/documents/schools/$(schoolId)).data.active == true;
+    }
+    // Role of an active member of an active school, otherwise 'none'.
+    function schoolRole(schoolId) {
+      return belongsToSchool(schoolId) && schoolIsActive(schoolId) ? userProfile().role : 'none';
+    }
+
+    // Keep the next three functions in step with js/permissions.js.
+    function canRead(role, name) {
+      return (role == 'registrar' && name in ['students', 'classes', 'subjects', 'teachers', 'attendance', 'exams', 'results'])
+        || (role == 'finance' && name in ['students', 'payments', 'expenses', 'payroll'])
+        || (role == 'teacher' && name in ['students', 'classes', 'subjects', 'attendance', 'exams', 'results']);
+    }
+    function canCreateOrUpdate(role, name) {
+      return (role == 'registrar' && name in ['students', 'classes', 'subjects'])
+        || (role == 'finance' && name in ['expenses', 'payroll'])
+        || (role == 'teacher' && name in ['attendance', 'exams', 'results']);
+    }
+    function canDelete(role, name) {
+      return (role == 'registrar' && name in ['students', 'classes', 'subjects'])
+        || (role == 'finance' && name in ['expenses', 'payroll']);
     }
 
     match /users/{uid} {
@@ -27,20 +51,38 @@ service cloud.firestore {
     }
 
     match /schools/{schoolId} {
-      allow read: if isSuperAdmin() || isActiveSchoolMember(schoolId);
+      // Members can still read a deactivated school record, so the app can tell them why.
+      allow read: if isSuperAdmin() || belongsToSchool(schoolId);
       allow create, delete: if false;
       allow update: if isSuperAdmin()
-        || (isActiveSchoolMember(schoolId)
+        || (schoolRole(schoolId) == 'school_admin'
           && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['name', 'email', 'phone', 'address', 'logoUrl', 'updatedAt'])
+            .hasOnly(['name', 'email', 'phone', 'address', 'logoUrl',
+                      'academicYear', 'passMark', 'gradingScale', 'feePackages', 'updatedAt'])
           && request.resource.data.name is string
           && request.resource.data.name.size() > 0
           && request.resource.data.email is string
-          && request.resource.data.email.size() > 0);
+          && request.resource.data.email.size() > 0
+          && (!('passMark' in request.resource.data) || request.resource.data.passMark is number)
+          && (!('gradingScale' in request.resource.data) || request.resource.data.gradingScale is list)
+          && (!('feePackages' in request.resource.data) || request.resource.data.feePackages is list));
     }
 
     match /schoolData/{schoolId}/{collectionName}/{recordId} {
-      allow read, create, update, delete: if isSuperAdmin() || isActiveSchoolMember(schoolId);
+      allow read: if isSuperAdmin()
+        || schoolRole(schoolId) == 'school_admin'
+        || canRead(schoolRole(schoolId), collectionName);
+      allow create: if isSuperAdmin()
+        || schoolRole(schoolId) == 'school_admin'
+        || canCreateOrUpdate(schoolRole(schoolId), collectionName)
+        // Finance records payments but cannot change or remove them afterwards.
+        || (schoolRole(schoolId) == 'finance' && collectionName == 'payments');
+      allow update: if isSuperAdmin()
+        || schoolRole(schoolId) == 'school_admin'
+        || canCreateOrUpdate(schoolRole(schoolId), collectionName);
+      allow delete: if isSuperAdmin()
+        || schoolRole(schoolId) == 'school_admin'
+        || canDelete(schoolRole(schoolId), collectionName);
     }
 
     // Deny access to all other documents unless explicitly allowed above.

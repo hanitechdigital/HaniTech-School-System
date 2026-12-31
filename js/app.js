@@ -1,4 +1,5 @@
 import {auth,functions} from './firebase.js';
+import {can} from './permissions.js';
 import {login,logout,watchSession} from './auth.js';
 import {
   DEFAULT_GRADING_SCALE,
@@ -33,21 +34,23 @@ const menu=[
 const ROLE_MENUS = {
   super_admin: ['dashboard','schools','reports','settings'],
   school_admin: ['dashboard','schools','students','teachers','classes','subjects','attendance','exams','results','payments','expenses','payroll','reports','settings'],
-  teacher: ['dashboard','students','classes','subjects','attendance','exams','results','reports'],
-  student: ['dashboard','classes','subjects','attendance','exams','results','payments'],
-  parent: ['dashboard','students','attendance','results','payments']
+  registrar: ['dashboard','students','teachers','classes','subjects','attendance','results'],
+  finance: ['dashboard','students','payments','expenses','payroll'],
+  teacher: ['dashboard','students','classes','subjects','attendance','exams','results'],
+  // Student and parent accounts need record linking before they can see school data.
+  student: ['dashboard'],
+  parent: ['dashboard']
 };
 
-function canWrite(collectionName){
-  const r = session?.profile?.role;
-  if(r === 'super_admin' || r === 'school_admin') return true;
-  if(r === 'teacher' && ['attendance','exams','results'].includes(collectionName)) return true;
-  return false;
-}
+const role = ()=>session?.profile?.role;
+const canRead = name=>can(role(),'r',name);
+const canWrite = name=>can(role(),'c',name);
+const canEdit = name=>can(role(),'u',name);
+const canDelete = name=>can(role(),'d',name);
 
-function canDelete(){
-  const r = session?.profile?.role;
-  return r === 'super_admin' || r === 'school_admin';
+// Loads a collection only when the signed-in role is allowed to read it.
+function loadIfAllowed(schoolId,name,max){
+  return canRead(name) ? getSchoolCollection(schoolId,name,max) : Promise.resolve([]);
 }
 
 function getGradingScale(){
@@ -225,7 +228,7 @@ function computeStudentRankings(students, results, semesterFilter='ALL'){
 function shell(){
   const p=session.profile,superAdmin=p.role==='super_admin';
   const schoolName=schoolCache?.name || p.schoolName || 'My School';
-  const allowedIds = ROLE_MENUS[p.role] || ROLE_MENUS.school_admin;
+  const allowedIds = ROLE_MENUS[p.role] || ['dashboard'];
 
   app.innerHTML=`<div class="layout">
     <aside class="sidebar" id="sidebar">
@@ -298,6 +301,8 @@ async function renderPage(){
     if(session.profile.schoolId && !schoolCache){
       schoolCache = await getSchool(session.profile.schoolId).catch(()=>null);
     }
+    if(!(ROLE_MENUS[session.profile.role]||[]).includes(activePage)) return root.innerHTML=welcome('Access restricted','Your role does not have access to this section.');
+    if(session.profile.role==='student'||session.profile.role==='parent') return root.innerHTML=welcome('Welcome','Student and parent access is not available yet.');
     if(activePage==='dashboard') return schoolDashboard(root);
     if(activePage==='schools') return schoolProfilePage(root);
     if(activePage==='attendance') return attendancePage(root);
@@ -777,10 +782,10 @@ async function schoolDashboard(root){
   const id=session.profile.schoolId;
   if(!id) throw new Error('Your account is not assigned to a school. Contact HaniTech.');
   const [c, attendance, payments, expenses] = await Promise.all([
-    getSchoolCounts(id),
-    getSchoolCollection(id,'attendance',500),
-    getSchoolCollection(id,'payments',500),
-    getSchoolCollection(id,'expenses',500)
+    getSchoolCounts(id,['students','teachers','classes'].filter(canRead)),
+    loadIfAllowed(id,'attendance',500),
+    loadIfAllowed(id,'payments',500),
+    loadIfAllowed(id,'expenses',500)
   ]);
 
   const today = todayISO();
@@ -793,10 +798,10 @@ async function schoolDashboard(root){
 
   root.innerHTML=welcome(`Welcome, ${escapeHTML(session.profile.name||'School Admin')}!`,`Overview of ${escapeHTML(schoolCache?.name||'your school workspace')}.`)+
   `<div class="grid stats">
-    ${stat('♙',c.students,'Students')}
-    ${stat('♟',c.teachers,'Teachers')}
-    ${stat('▤',c.classes,'Classes & Sections')}
-    ${stat('✓',attDisplay,`Today Attendance (${today})`)}
+    ${canRead('students')?stat('♙',c.students,'Students'):''}
+    ${canRead('teachers')?stat('♟',c.teachers,'Teachers'):''}
+    ${canRead('classes')?stat('▤',c.classes,'Classes & Sections'):''}
+    ${canRead('attendance')?stat('✓',attDisplay,`Today Attendance (${today})`):''}
   </div>
   <div class="grid stats" style="grid-template-columns:repeat(3,minmax(0,1fr))">
     ${stat('💰',formatMoney(totalFees),'Total Fees Collected')}
@@ -825,7 +830,13 @@ async function schoolDashboard(root){
       </div>
     </div>
   </div>`;
-  root.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>navigate(b.dataset.go));
+  // Show only what this role can open.
+  if(!canRead('payments')) root.querySelectorAll('.grid.stats')[1]?.remove();
+  root.querySelectorAll('[data-go]').forEach(b=>{
+    if(!ROLE_MENUS[role()].includes(b.dataset.go)) b.remove();
+    else b.onclick=()=>navigate(b.dataset.go);
+  });
+  root.querySelectorAll('.two-col > .card').forEach(card=>{ if(!card.querySelector('[data-go]')) card.remove(); });
 }
 
 /* =========================================================
@@ -982,7 +993,7 @@ async function attendancePage(root){
     getSchoolCollection(id,'students',500)
   ]);
   const writable = canWrite('attendance');
-  const deletable = canDelete();
+  const deletable = canDelete('attendance');
 
   const grades = [...new Set(students.map(s=>s.grade).filter(Boolean))].sort();
   const sections = [...new Set(students.map(s=>s.section).filter(Boolean))].sort();
@@ -1173,7 +1184,8 @@ async function resultsPage(root){
   ]);
 
   const writable = canWrite('results');
-  const deletable = canDelete();
+  const deletable = canDelete('results');
+  const editable = canEdit('results');
 
   const grades = [...new Set([...students.map(s=>s.grade), ...results.map(r=>r.grade)].filter(Boolean))].sort();
   const sections = [...new Set([...students.map(s=>s.section), ...results.map(r=>r.section)].filter(Boolean))].sort();
@@ -1305,7 +1317,7 @@ async function resultsPage(root){
               <th>Score</th>
               <th>%</th>
               <th>Grade</th>
-              ${(writable||deletable)?'<th>Actions</th>':''}
+              ${(editable||deletable)?'<th>Actions</th>':''}
             </tr>
           </thead>
           <tbody id="res-entry-rows"></tbody>
@@ -1340,8 +1352,8 @@ async function resultsPage(root){
           <td><b>${sc}</b> / ${mx}</td>
           <td>${pct.toFixed(1)}%</td>
           <td><span class="grade-badge">${escapeHTML(gObj.grade)}</span></td>
-          ${(writable||deletable)?`<td class="actions">
-            ${writable?`<button class="btn secondary small" data-edit-res="${r.id}">Edit</button>`:''}
+          ${(editable||deletable)?`<td class="actions">
+            ${editable?`<button class="btn secondary small" data-edit-res="${r.id}">Edit</button>`:''}
             ${deletable?`<button class="btn danger small" data-del-res="${r.id}">Delete</button>`:''}
           </td>`:''}
         </tr>`;
@@ -1737,7 +1749,8 @@ async function paymentsPage(root){
     getSchoolCollection(id,'students',500)
   ]);
   const writable = canWrite('payments');
-  const deletable = canDelete();
+  const deletable = canDelete('payments');
+  const editable = canEdit('payments');
   const packages = getFeePackages();
   const grades = [...new Set([...students.map(s=>s.grade), ...payments.map(p=>p.grade)].filter(Boolean))].sort();
   const feeTypes = [...new Set([...packages.map(p=>p.name), 'Tuition Fee','Registration Fee','School Transport','School Uniform','Lab & Activities'])];
@@ -1787,10 +1800,10 @@ async function paymentsPage(root){
       const st = p.status || (bal>0 ? (paidAmt>0 ? 'Partial' : 'Pending') : 'Paid');
       const pillCls = st==='Paid' ? '' : (st==='Partial' ? 'warn' : 'off');
       const pkgLabel = p.feeType || p.packageName || 'General Fee';
-      return `<tr><td>${escapeHTML(p.date||'—')}</td><td><b>${escapeHTML(p.studentName||'—')}</b><br><span class="muted">${escapeHTML(p.admissionNo||'No ID')}</span></td><td>${escapeHTML(p.grade||'—')}</td><td><b>${escapeHTML(pkgLabel)}</b>${p.period?`<br><span class="muted">${escapeHTML(p.period)}</span>`:''}</td><td>${pkgFee>0?formatMoney(pkgFee):'—'}</td><td><b style="color:var(--green)">${formatMoney(paidAmt)}</b></td><td><b style="color:${bal>0?'var(--red)':'var(--muted)'}">${formatMoney(bal)}</b></td><td>${escapeHTML(p.method||'Cash')}${p.reference?`<br><span class="muted">${escapeHTML(p.reference)}</span>`:''}</td><td><span class="pill ${pillCls}">${escapeHTML(st)}</span></td><td class="actions"><button class="btn secondary small" data-receipt="${p.id}">Receipt</button>${writable?`<button class="btn secondary small" data-edit-pay="${p.id}">Edit</button>`:''}${deletable?`<button class="btn danger small" data-del-pay="${p.id}">Delete</button>`:''}</td></tr>`;
+      return `<tr><td>${escapeHTML(p.date||'—')}</td><td><b>${escapeHTML(p.studentName||'—')}</b><br><span class="muted">${escapeHTML(p.admissionNo||'No ID')}</span></td><td>${escapeHTML(p.grade||'—')}</td><td><b>${escapeHTML(pkgLabel)}</b>${p.period?`<br><span class="muted">${escapeHTML(p.period)}</span>`:''}</td><td>${pkgFee>0?formatMoney(pkgFee):'—'}</td><td><b style="color:var(--green)">${formatMoney(paidAmt)}</b></td><td><b style="color:${bal>0?'var(--red)':'var(--muted)'}">${formatMoney(bal)}</b></td><td>${escapeHTML(p.method||'Cash')}${p.reference?`<br><span class="muted">${escapeHTML(p.reference)}</span>`:''}</td><td><span class="pill ${pillCls}">${escapeHTML(st)}</span></td><td class="actions"><button class="btn secondary small" data-receipt="${p.id}">Receipt</button>${editable?`<button class="btn secondary small" data-edit-pay="${p.id}">Edit</button>`:''}${deletable?`<button class="btn danger small" data-del-pay="${p.id}">Delete</button>`:''}</td></tr>`;
     }).join('') || `<tr><td colspan="10" class="empty">No fee payment records found.</td></tr>`;
     root.querySelectorAll('[data-receipt]').forEach(btn=>btn.onclick=()=>{ const rec=payments.find(x=>x.id===btn.dataset.receipt); if(rec) openPaymentReceiptModal(rec); });
-    if(writable) root.querySelectorAll('[data-edit-pay]').forEach(btn=>btn.onclick=()=>{ const rec=payments.find(x=>x.id===btn.dataset.editPay); if(rec) openPaymentModal(rec); });
+    if(editable) root.querySelectorAll('[data-edit-pay]').forEach(btn=>btn.onclick=()=>{ const rec=payments.find(x=>x.id===btn.dataset.editPay); if(rec) openPaymentModal(rec); });
     if(deletable) root.querySelectorAll('[data-del-pay]').forEach(btn=>btn.onclick=async()=>{ if(!confirm('Delete this payment record?')) return; try{ await deleteSchoolRecord(id,'payments',btn.dataset.delPay); const idx=payments.findIndex(x=>x.id===btn.dataset.delPay); if(idx>-1) payments.splice(idx,1); drawStatsAndTable(); toast('Payment deleted'); }catch(e){toast(e.message);} });
   };
   const openPaymentModal = (existing=null) => {
@@ -1830,8 +1843,8 @@ async function paymentsPage(root){
     };
   };
   $('#manage-pkg-btn').onclick = () => {
-    const m = modal('School Fee Packages and Pricing (ETB)', `<p class="muted" style="font-size:12px;margin-top:0">Configured fee packages for this school. Edit in <b>Settings -> Fee Packages and Pricing</b>.</p><div class="table-wrap"><table><thead><tr><th>Package Name</th><th>Billing Cycle</th><th>Grade</th><th>Amount (ETB)</th></tr></thead><tbody>${packages.map(p=>`<tr><td><b>${escapeHTML(p.name)}</b></td><td>${escapeHTML(p.billingCycle)}</td><td>${escapeHTML(p.grade||'All Grades')}</td><td><b>${formatMoney(p.amount)}</b></td></tr>`).join('')}</tbody></table></div>`, {hideSave:true, extraButtons:`<button class="btn" type="button" id="go-pkg-settings">Configure Packages in Settings</button>`});
-    $('#go-pkg-settings', m.root).onclick = () => { m.close(); navigate('settings'); };
+    const m = modal('School Fee Packages and Pricing (ETB)', `<p class="muted" style="font-size:12px;margin-top:0">Configured fee packages for this school. Edit in <b>Settings -> Fee Packages and Pricing</b>.</p><div class="table-wrap"><table><thead><tr><th>Package Name</th><th>Billing Cycle</th><th>Grade</th><th>Amount (ETB)</th></tr></thead><tbody>${packages.map(p=>`<tr><td><b>${escapeHTML(p.name)}</b></td><td>${escapeHTML(p.billingCycle)}</td><td>${escapeHTML(p.grade||'All Grades')}</td><td><b>${formatMoney(p.amount)}</b></td></tr>`).join('')}</tbody></table></div>`, {hideSave:true, extraButtons:canWrite('settings')?`<button class="btn" type="button" id="go-pkg-settings">Configure Packages in Settings</button>`:''});
+    if(canWrite('settings')) $('#go-pkg-settings', m.root).onclick = () => { m.close(); navigate('settings'); };
   };
   $('#pay-search').oninput = drawStatsAndTable;
   $('#pay-pkg-filter').onchange = drawStatsAndTable;
@@ -2064,12 +2077,13 @@ async function recordsPage(root,page){
   const cfg=configs[page]||configs.students;
   const id=session.profile.schoolId;
   const writable = canWrite(cfg.collection);
-  const deletable = canDelete();
+  const deletable = canDelete(cfg.collection);
+  const editable = canEdit(cfg.collection);
 
   let [rows, allStudents, allResults] = await Promise.all([
     getSchoolCollection(id,cfg.collection,500),
     page==='students' ? Promise.resolve([]) : Promise.resolve([]),
-    page==='students' ? getSchoolCollection(id,'results',1000) : Promise.resolve([])
+    page==='students' ? loadIfAllowed(id,'results',1000) : Promise.resolve([])
   ]);
   if(page==='students') allStudents = rows;
 
@@ -2209,8 +2223,8 @@ const SAMPLE_ROWS = {
       }).join('')}
       <td>${r.createdAt?.toDate?r.createdAt.toDate().toLocaleDateString():'—'}</td>
       ${(writable||deletable||page==='students')?`<td class="actions">
-        ${page==='students'?`<button class="btn small" data-card-stu="${r.id}">🖨 Card</button>`:''}
-        ${writable?`<button class="btn secondary small" data-edit-rec="${r.id}">Edit</button>`:''}
+        ${page==='students'&&canRead('results')?`<button class="btn small" data-card-stu="${r.id}">🖨 Card</button>`:''}
+        ${editable?`<button class="btn secondary small" data-edit-rec="${r.id}">Edit</button>`:''}
         ${deletable?`<button class="btn danger small" data-del-rec="${r.id}">Delete</button>`:''}
       </td>`:''}
     </tr>`).join('')||`<tr><td colspan="${fields.length+2}" class="empty">No records yet.</td></tr>`;

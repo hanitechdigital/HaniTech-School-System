@@ -97,8 +97,7 @@ export async function addSchoolRecordsBatch(schoolId,name,records){
   }
 }
 
-export async function getSchoolCounts(schoolId){
-  const names = ['students','teachers','classes'];
+export async function getSchoolCounts(schoolId,names=['students','teachers','classes']){
   const out = {};
   for(const n of names){
     const s = await getDocs(query(collection(db,'schoolData',schoolId,n),limit(1000)));
