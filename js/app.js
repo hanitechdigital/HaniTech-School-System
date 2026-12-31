@@ -1,12 +1,13 @@
 import {auth,functions} from './firebase.js';
 import {can} from './permissions.js';
+import {classKey} from './links.js';
 import {login,logout,sendReset,watchSession} from './auth.js';
 import {
   DEFAULT_GRADING_SCALE,
   DEFAULT_FEE_PACKAGES,
   getSchools,getSchool,updateSchoolProfile,updateSchoolSettings,setSchoolActive,
   getSchoolCollection,addSchoolRecord,updateSchoolRecord,deleteSchoolRecord,
-  addSchoolRecordsBatch,getSchoolCounts,getSchoolUsers
+  addSchoolRecordsBatch,getSchoolCounts,getSchoolUsers,setClassScope
 } from './data.js';
 import {httpsCallable} from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js';
 import {$,toast,escapeHTML,modal} from './ui.js';
@@ -219,8 +220,8 @@ function computeStudentRankings(students, results, semesterFilter='ALL'){
     output.set(item.key, {
       ...item,
       sectionRank: sectionRanks.get(item.key) || {rank:'—',total:0},
-      gradeRank: gradeRanks.get(item.key) || {rank:'—',total:0},
-      schoolRank: schoolRanks.get(item.key) || {rank:'—',total:0}
+      gradeRank: (session?.profile?.role!=='teacher' && gradeRanks.get(item.key)) || {rank:'—',total:0},
+      schoolRank: (session?.profile?.role!=='teacher' && schoolRanks.get(item.key)) || {rank:'—',total:0}
     });
   }
   return output;
@@ -727,7 +728,7 @@ async function usersPage(root){
       <td>${escapeHTML(u.email||'')}</td>
       <td>${escapeHTML(STAFF_ROLE_LABELS[u.role] || String(u.role||'').replaceAll('_',' '))}</td>
       <td><span class="pill ${u.active?'':'off'}">${u.active?'Active':'Inactive'}</span></td>
-      <td class="actions">${STAFF_ROLE_LABELS[u.role]?`
+      <td class="actions">${u.role==='teacher'?`<button class="btn secondary small" data-classes="${escapeHTML(u.id)}">Classes (${(u.classIds||[]).length})</button>`:''}${STAFF_ROLE_LABELS[u.role]?`
         <button class="btn secondary small" data-reset="${escapeHTML(u.email||'')}">Send password reset</button>
         <button class="btn small ${u.active?'danger':'secondary'}" data-uid="${escapeHTML(u.id)}" data-active="${!u.active}">${u.active?'Deactivate':'Activate'}</button>`:'—'}</td>
     </tr>`).join('')||'<tr><td colspan="5" class="empty">No accounts yet.</td></tr>'}</tbody>
@@ -745,6 +746,27 @@ async function usersPage(root){
     }catch(e){ b.disabled=false; toast(e.message); }
   });
   $('#add-user').onclick=showCreateUser;
+  root.querySelectorAll('[data-classes]').forEach(b=>b.onclick=()=>showAssignClasses(users.find(u=>u.id===b.dataset.classes)));
+}
+
+async function showAssignClasses(teacher){
+  const classes = await getSchoolCollection(session.profile.schoolId,'classes',200);
+  const options = new Map(classes.map(c=>[classKey(c.name,c.section),`${c.name} ${c.section||''}`]).filter(([key])=>key));
+  const current = new Set(teacher.classIds||[]);
+  const m=modal(`Classes for ${teacher.name||'teacher'}`, options.size
+    ? `<form id="assign-form">${[...options].sort((a,b)=>a[1].localeCompare(b[1],undefined,{numeric:true})).map(([key,label])=>`<label style="display:block;padding:6px 0"><input type="checkbox" name="classId" value="${escapeHTML(key)}" ${current.has(key)?'checked':''}> ${escapeHTML(label)}</label>`).join('')}</form><div class="hint">The teacher sees the change after signing in again.</div>`
+    : '<p class="muted">Add classes on the Classes &amp; Sections page first.</p>', {hideSave:!options.size});
+  if(!options.size) return;
+  m.save.onclick=async()=>{
+    m.save.disabled=true;
+    try{
+      const classIds=[...m.root.querySelectorAll('[name="classId"]:checked')].map(x=>x.value);
+      await httpsCallable(functions,'setTeacherClasses')({uid:teacher.id, classIds});
+      m.close();
+      toast('Classes saved');
+      renderPage();
+    }catch(e){ m.save.disabled=false; toast(e.message); }
+  };
 }
 
 function showCreateUser(){
@@ -2354,6 +2376,7 @@ watchSession((s,error)=>{
     if(error){showLogin(error.message);return;}
     if(!s){showLogin();return;}
     session=s;
+    setClassScope(s.profile.role==='teacher' ? (s.profile.classIds||[]) : null);
     schoolCache=null;
     activePage='dashboard';
     shell();

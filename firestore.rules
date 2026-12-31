@@ -29,15 +29,27 @@ service cloud.firestore {
     }
 
     // Keep the next three functions in step with js/permissions.js.
+    // Teachers only reach records of the classes assigned to them.
+    function inMyClasses(data) {
+      return data.get('classId', '') in userProfile().get('classIds', []);
+    }
+    // The record must name the class its student is really in.
+    function matchesStudent(schoolId, data) {
+      return data.get('studentId', '') != ''
+        && get(/databases/$(database)/documents/schoolData/$(schoolId)/students/$(data.studentId)).data.get('classId', '') == data.classId;
+    }
+    function classScoped(name) {
+      return name in ['students', 'attendance', 'results'];
+    }
     function canRead(role, name) {
       return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects', 'teachers', 'attendance', 'exams', 'results'])
         || (role == 'finance' && name in ['students', 'payments', 'expenses', 'payroll'])
-        || (role == 'teacher' && name in ['students', 'classes', 'subjects', 'attendance', 'exams', 'results']);
+        || (role == 'teacher' && name in ['classes', 'subjects', 'exams']);
     }
     function canCreateOrUpdate(role, name) {
       return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects'])
         || (role == 'finance' && name in ['expenses', 'payroll'])
-        || (role == 'teacher' && name in ['attendance', 'exams', 'results']);
+        || (role == 'teacher' && name == 'exams');
     }
     function canDelete(role, name) {
       return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects'])
@@ -73,15 +85,21 @@ service cloud.firestore {
     match /schoolData/{schoolId}/{collectionName}/{recordId} {
       allow read: if isSuperAdmin()
         || schoolRole(schoolId) == 'school_admin'
-        || canRead(schoolRole(schoolId), collectionName);
+        || canRead(schoolRole(schoolId), collectionName)
+        || (schoolRole(schoolId) == 'teacher' && classScoped(collectionName) && inMyClasses(resource.data));
       allow create: if isSuperAdmin()
         || schoolRole(schoolId) == 'school_admin'
         || canCreateOrUpdate(schoolRole(schoolId), collectionName)
+        || (schoolRole(schoolId) == 'teacher' && collectionName in ['attendance', 'results']
+          && inMyClasses(request.resource.data) && matchesStudent(schoolId, request.resource.data))
         // Finance records payments but cannot change or remove them afterwards.
         || (schoolRole(schoolId) == 'finance' && collectionName == 'payments');
       allow update: if isSuperAdmin()
         || schoolRole(schoolId) == 'school_admin'
-        || canCreateOrUpdate(schoolRole(schoolId), collectionName);
+        || canCreateOrUpdate(schoolRole(schoolId), collectionName)
+        || (schoolRole(schoolId) == 'teacher' && collectionName in ['attendance', 'results']
+          && inMyClasses(resource.data) && inMyClasses(request.resource.data)
+          && matchesStudent(schoolId, request.resource.data));
       allow delete: if isSuperAdmin()
         || schoolRole(schoolId) == 'school_admin'
         || canDelete(schoolRole(schoolId), collectionName);

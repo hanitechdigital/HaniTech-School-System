@@ -68,9 +68,18 @@ export async function setSchoolActive(id,active){
   return updateDoc(doc(db,'schools',id),{active,updatedAt:serverTimestamp()});
 }
 
+// Set at sign-in for teachers: the class ids they may see. null means no restriction.
+let classScope = null;
+export function setClassScope(classIds){ classScope = classIds; }
+const CLASS_SCOPED = ['students','attendance','results'];
+
 export async function getSchoolCollection(schoolId,name,max=500){
-  const s = await getDocs(query(collection(db,'schoolData',schoolId,name),limit(max)));
-  return s.docs.map(d=>({id:d.id,...d.data()}));
+  const base = collection(db,'schoolData',schoolId,name);
+  const queries = classScope && CLASS_SCOPED.includes(name)
+    ? (classScope.length ? [query(base,where('classId','in',classScope.slice(0,30)),limit(max))] : [])
+    : [query(base,limit(max))];
+  const snaps = await Promise.all(queries.map(q=>getDocs(q)));
+  return snaps.flatMap(s=>s.docs.map(d=>({id:d.id,...d.data()})));
 }
 
 const isLinked = name => NEEDS_STUDENT.includes(name) || MAY_HAVE_STUDENT.includes(name);
@@ -84,13 +93,17 @@ async function currentYear(schoolId){
 
 async function findStudent(schoolId,admissionNo){
   if(!admissionNo) return null;
+  // A teacher may only query their own classes, so search within those.
+  if(classScope) return (await getSchoolCollection(schoolId,'students',2000)).find(x=>String(x.admissionNo||'').trim()===admissionNo) || null;
   const s = await getDocs(query(col(schoolId,'students'),where('admissionNo','==',admissionNo),limit(1)));
   return s.docs.length ? {id:s.docs[0].id,...s.docs[0].data()} : null;
 }
 
 async function studentsByAdmission(schoolId){
-  const s = await getDocs(col(schoolId,'students'));
-  return new Map(s.docs.map(d=>[String(d.data().admissionNo||'').trim(),{id:d.id,...d.data()}]));
+  const list = classScope
+    ? await getSchoolCollection(schoolId,'students',2000)
+    : (await getDocs(col(schoolId,'students'))).docs.map(d=>({id:d.id,...d.data()}));
+  return new Map(list.map(s=>[String(s.admissionNo||'').trim(),s]));
 }
 
 // The enrollment records which class a student was in for a given academic year.
@@ -104,7 +117,7 @@ export async function addSchoolRecord(schoolId,name,data){
     const admissionNo = String(data.admissionNo||'').trim();
     if(await findStudent(schoolId,admissionNo)) throw new Error(`Admission number "${admissionNo}" is already used.`);
     const yearId = await currentYear(schoolId), ref = doc(col(schoolId,name)), batch = writeBatch(db);
-    batch.set(ref,{...data,admissionNo,createdAt:serverTimestamp()});
+    batch.set(ref,{...data,admissionNo,classId:classKey(data.grade,data.section),createdAt:serverTimestamp()});
     batch.set(...enrollment(schoolId,yearId,ref.id,data));
     await batch.commit();
     return ref;
@@ -123,7 +136,7 @@ export async function updateSchoolRecord(schoolId,name,recordId,data){
     const other = await findStudent(schoolId,admissionNo);
     if(other && other.id !== recordId) throw new Error(`Admission number "${admissionNo}" is already used.`);
     const yearId = await currentYear(schoolId), batch = writeBatch(db);
-    batch.update(rec(schoolId,name,recordId),{...data,admissionNo,updatedAt:serverTimestamp()});
+    batch.update(rec(schoolId,name,recordId),{...data,admissionNo,classId:classKey(data.grade,data.section),updatedAt:serverTimestamp()});
     batch.set(...enrollment(schoolId,yearId,recordId,data));
     return batch.commit();
   }
@@ -155,14 +168,16 @@ export async function addSchoolRecordsBatch(schoolId,name,records){
       const admissionNo = String(item.admissionNo||'').trim();
       if(students.has(admissionNo)) throw new Error(`Row ${i+1}: admission number "${admissionNo}" is already used.`);
       students.set(admissionNo,item);
-      return {...item,admissionNo};
+      return {...item,admissionNo,classId:classKey(item.grade,item.section)};
     }
     if(!isLinked(name)) return item;
     try{ return {...item,...linkFields(name,item,students.get(admissionOf(name,item)),yearId,true)}; }
     catch(e){ throw new Error(`Row ${i+1}: ${e.message}`); }
   });
 
-  const chunkSize = name === 'students' ? 225 : 450; // each student is two writes
+  // Each student is two writes. For teachers the rules read one student per row, and a batch
+  // allows 20 such reads, so their batches are small.
+  const chunkSize = name === 'students' ? 225 : classScope ? 15 : 450;
   for(let i=0; i<prepared.length; i+=chunkSize){
     const batch = writeBatch(db);
     for(const item of prepared.slice(i, i+chunkSize)){
@@ -177,8 +192,7 @@ export async function addSchoolRecordsBatch(schoolId,name,records){
 export async function getSchoolCounts(schoolId,names=['students','teachers','classes']){
   const out = {};
   for(const n of names){
-    const s = await getDocs(query(collection(db,'schoolData',schoolId,n),limit(1000)));
-    out[n] = s.size;
+    out[n] = (await getSchoolCollection(schoolId,n,1000)).length;
   }
   return out;
 }

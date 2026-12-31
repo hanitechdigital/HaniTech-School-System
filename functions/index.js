@@ -57,3 +57,13 @@ exports.setSchoolUserActive=onCall({region:'us-central1',cors:true},async reques
   if(d.active)await ref.update({active:true,updatedAt:FieldValue.serverTimestamp()});
   return {uid:d.uid,active:d.active};
 });
+exports.setTeacherClasses=onCall({region:'us-central1',cors:true},async request=>{
+  const admin=await requireSchoolAdmin(request);
+  const d=request.data||{};
+  // 30 is the most values a Firestore "in" query accepts.
+  if(typeof d.uid!=='string'||!d.uid||d.uid.includes('/')||!Array.isArray(d.classIds)||d.classIds.length>30||!d.classIds.every(c=>typeof c==='string'&&c))throw new HttpsError('invalid-argument','Choose a teacher and at most 30 classes.');
+  const ref=db.doc(`users/${d.uid}`),p=(await ref.get()).data();
+  if(!p||p.schoolId!==admin.schoolId||p.role!=='teacher')throw new HttpsError('permission-denied','You can only assign classes to teachers in your own school.');
+  await ref.update({classIds:[...new Set(d.classIds)],updatedAt:FieldValue.serverTimestamp()});
+  return {uid:d.uid};
+});
