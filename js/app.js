@@ -1545,8 +1545,90 @@ async function resultsPage(root){
     drawEntries();
   };
 
+  // Add every subject for one student in one go. Scores already saved are filled in and updated, not duplicated.
+  const openScoreSheet = () => {
+    const gradeKey = g=>String(g||'').toLowerCase().replace(/grade/g,'').trim();
+    const same = (a,b)=>String(a||'').trim().toLowerCase()===String(b||'').trim().toLowerCase();
+    const m = modal('Add Student Results', `<form id="sheet-form">
+      <div class="field"><label>Student *</label><select name="student" id="sh-student" required>
+        <option value="">-- Choose student --</option>
+        ${students.map(s=>`<option value="${escapeHTML(s.id)}">${escapeHTML(s.fullName)} (${escapeHTML(s.admissionNo||'No ID')})</option>`).join('')}
+      </select></div>
+      <div class="form-row">
+        <div class="field"><label>Semester *</label><select name="semester" id="sh-semester"><option>Semester 1</option><option>Semester 2</option></select></div>
+        <div class="field"><label>Exam / Assessment *</label>
+          <input name="exam" id="sh-exam" list="sh-exams" required value="${escapeHTML(exams[0]?.name||'Final Exam')}">
+          <datalist id="sh-exams">${exams.map(e=>`<option value="${escapeHTML(e.name)}">`).join('')}</datalist>
+        </div>
+      </div>
+      <div class="field"><label>Maximum Score *</label><input id="sh-max" type="number" step="0.1" min="1" required value="100"></div>
+      <div id="sh-subjects"><p class="muted">Choose a student to enter scores.</p></div>
+    </form>`);
+
+    let rows = [];
+    const drawSubjects = () => {
+      const st = students.find(x=>x.id===$('#sh-student', m.root).value);
+      if(!st){ rows = []; $('#sh-subjects', m.root).innerHTML = '<p class="muted">Choose a student to enter scores.</p>'; return; }
+      const semester = $('#sh-semester', m.root).value, exam = $('#sh-exam', m.root).value;
+      const saved = results.filter(r=>(r.studentId===st.id || same(r.admissionNo,st.admissionNo)) && (r.semester||'Semester 1')===semester && same(r.exam,exam));
+      const ofGrade = subjects.filter(x=>gradeKey(x.grade)===gradeKey(st.grade));
+      const names = [...new Set([...(ofGrade.length?ofGrade:subjects).map(x=>String(x.name||'').trim()), ...saved.map(r=>String(r.subject||'').trim())].filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+      rows = names.map(subject=>({subject, old:saved.find(r=>same(r.subject,subject))}));
+      $('#sh-subjects', m.root).innerHTML = rows.map((row,i)=>`<div class="field">
+        <label>${escapeHTML(row.subject)}${row.old?` (saved, out of ${Number(row.old.maxScore||100)})`:''}</label>
+        <input type="number" step="0.1" min="0" data-score="${i}" value="${row.old?.score??''}" placeholder="Leave empty to skip">
+      </div>`).join('');
+    };
+    ['#sh-student','#sh-semester','#sh-exam'].forEach(sel=>$(sel, m.root).onchange = drawSubjects);
+
+    m.save.onclick = async () => {
+      const f = $('#sheet-form', m.root);
+      if(!f.reportValidity()) return;
+      const st = students.find(x=>x.id===$('#sh-student', m.root).value);
+      const semester = $('#sh-semester', m.root).value, exam = $('#sh-exam', m.root).value.trim();
+      const newMax = Number($('#sh-max', m.root).value);
+      const changes = [];
+      for(const [i,row] of rows.entries()){
+        const text = $(`[data-score="${i}"]`, m.root).value;
+        if(text==='') continue;
+        const score = Number(text), maxScore = row.old ? Number(row.old.maxScore||100) : newMax;
+        if(score<0 || score>maxScore) return toast(`${row.subject}: score must be between 0 and ${maxScore}.`);
+        if(row.old && Number(row.old.score)===score) continue;
+        const percentage = Number((score/maxScore*100).toFixed(2));
+        changes.push({old:row.old, payload:{
+          studentName:st.fullName||'', admissionNo:String(st.admissionNo||''), grade:st.grade||'', section:st.section||'',
+          semester, subject:row.subject, exam, score, maxScore, percentage, letterGrade:computeGrade(percentage).grade
+        }});
+      }
+      if(!changes.length) return toast('Enter at least one new or changed score.');
+      m.save.disabled = true;
+      let done = 0;
+      try{
+        for(const {old,payload} of changes){
+          if(old){
+            await updateSchoolRecord(id,'results',old.id,payload);
+            Object.assign(old, payload);
+          } else {
+            const ref = await addSchoolRecord(id,'results',payload);
+            results.unshift({id:ref.id, studentId:st.id, ...payload});
+          }
+          done++;
+        }
+        toast(`${done} score${done===1?'':'s'} saved`);
+        m.close();
+      }catch(e){
+        m.save.disabled = false;
+        toast(`Saved ${done} of ${changes.length}. ${e.message}`);
+        drawSubjects();
+      }
+      if(subTab === 'standings') renderStandings();
+      else renderEntries();
+    };
+  };
+
   const openResultModal = (existing=null) => {
     const isEdit = !!existing;
+    if(!existing && students.length && subjects.length) return openScoreSheet();
     const m = modal(isEdit ? 'Edit Student Result' : 'Add Student Result', `<form id="result-form">
       ${students.length && !isEdit ? `<div class="field">
         <label>Select Registered Student (auto-fills details)</label>
