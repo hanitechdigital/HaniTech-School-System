@@ -45,7 +45,9 @@ service cloud.firestore {
     }
 
     match /users/{uid} {
-      allow read: if signedIn() && (request.auth.uid == uid || isSuperAdmin());
+      allow read: if signedIn() && (request.auth.uid == uid || isSuperAdmin()
+        // A School Admin can list the accounts of their own school.
+        || schoolRole(resource.data.schoolId) == 'school_admin');
       // User roles, school assignments and active status are provisioned by trusted Admin SDK code.
       allow write: if false;
     }

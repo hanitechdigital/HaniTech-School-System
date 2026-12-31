@@ -17,3 +17,43 @@ exports.createSchoolWithAdmin=onCall({region:'us-central1',cors:true},async requ
     return {schoolId:schoolRef.id,adminUid:createdUser.uid};
   }catch(e){if(createdUser)await getAuth().deleteUser(createdUser.uid).catch(()=>{});if(e instanceof HttpsError)throw e;throw new HttpsError('internal',e.message||'Could not create school.');}
 });
+
+// Accounts a School Admin may manage. Admin accounts are only provisioned by HaniTech.
+const STAFF_ROLES=['registrar','finance','teacher'];
+async function requireSchoolAdmin(request){
+  if(!request.auth)throw new HttpsError('unauthenticated','Sign in first.');
+  const p=(await db.doc(`users/${request.auth.uid}`).get()).data();
+  if(!p||p.role!=='school_admin'||p.active!==true||!p.schoolId)throw new HttpsError('permission-denied','Only an active School Admin can manage accounts.');
+  const school=(await db.doc(`schools/${p.schoolId}`).get()).data();
+  if(!school||school.active!==true)throw new HttpsError('permission-denied','This school account is deactivated.');
+  return p;
+}
+exports.createSchoolUser=onCall({region:'us-central1',cors:true},async request=>{
+  const admin=await requireSchoolAdmin(request);
+  const d=request.data||{};for(const k of ['name','email','role','password']){if(typeof d[k]!=='string'||!d[k].trim())throw new HttpsError('invalid-argument',`${k} is required.`)}
+  if(!STAFF_ROLES.includes(d.role))throw new HttpsError('invalid-argument','Role must be registrar, finance or teacher.');
+  if(d.password.length<8)throw new HttpsError('invalid-argument','Password must be at least 8 characters.');
+  const email=d.email.trim().toLowerCase(),name=d.name.trim();let user;
+  try{user=await getAuth().createUser({email,password:d.password,displayName:name});}
+  catch(e){
+    if(e.code==='auth/email-already-exists')throw new HttpsError('already-exists','An account with this email already exists.');
+    if(e.code==='auth/invalid-email')throw new HttpsError('invalid-argument','Email address is not valid.');
+    throw new HttpsError('internal','Could not create the account.');
+  }
+  try{
+    await db.doc(`users/${user.uid}`).set({name,email,role:d.role,schoolId:admin.schoolId,schoolName:admin.schoolName||'',active:true,createdAt:FieldValue.serverTimestamp(),createdBy:request.auth.uid,mustChangePassword:true});
+  }catch(e){await getAuth().deleteUser(user.uid).catch(()=>{});throw new HttpsError('internal','Could not create the account.');}
+  return {uid:user.uid};
+});
+exports.setSchoolUserActive=onCall({region:'us-central1',cors:true},async request=>{
+  const admin=await requireSchoolAdmin(request);
+  const d=request.data||{};
+  if(typeof d.uid!=='string'||!d.uid||d.uid.includes('/')||typeof d.active!=='boolean')throw new HttpsError('invalid-argument','uid and active are required.');
+  const ref=db.doc(`users/${d.uid}`),p=(await ref.get()).data();
+  if(!p||p.schoolId!==admin.schoolId||!STAFF_ROLES.includes(p.role))throw new HttpsError('permission-denied','You can only manage staff accounts in your own school.');
+  // The profile flag is what the security rules check, so change it first when disabling.
+  if(!d.active)await ref.update({active:false,updatedAt:FieldValue.serverTimestamp()});
+  await getAuth().updateUser(d.uid,{disabled:!d.active});
+  if(d.active)await ref.update({active:true,updatedAt:FieldValue.serverTimestamp()});
+  return {uid:d.uid,active:d.active};
+});

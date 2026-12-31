@@ -1,8 +1,9 @@
 import {auth} from './firebase.js';
-import {signInWithEmailAndPassword,signOut,onAuthStateChanged} from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+import {signInWithEmailAndPassword,sendPasswordResetEmail,signOut,onAuthStateChanged} from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
 import {getProfile,getSchool} from './data.js';
 export const login=(email,password)=>signInWithEmailAndPassword(auth,email,password);
 export const logout=()=>signOut(auth);
+export const sendReset=email=>sendPasswordResetEmail(auth,email);
 
 function withTimeout(promise, ms, label){
   let timer;

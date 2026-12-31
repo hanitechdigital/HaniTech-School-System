@@ -1,6 +1,6 @@
 import {db} from './firebase.js';
 import {
-  collection,doc,getDoc,getDocs,query,orderBy,limit,addDoc,updateDoc,deleteDoc,serverTimestamp,writeBatch
+  collection,doc,getDoc,getDocs,query,where,orderBy,limit,addDoc,updateDoc,deleteDoc,serverTimestamp,writeBatch
 } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
 
 export const DEFAULT_GRADING_SCALE = [
@@ -104,4 +104,9 @@ export async function getSchoolCounts(schoolId,names=['students','teachers','cla
     out[n] = s.size;
   }
   return out;
+}
+
+export async function getSchoolUsers(schoolId){
+  const s = await getDocs(query(collection(db,'users'),where('schoolId','==',schoolId),limit(500)));
+  return s.docs.map(d=>({id:d.id,...d.data()}));
 }

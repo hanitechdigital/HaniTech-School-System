@@ -1,12 +1,12 @@
 import {auth,functions} from './firebase.js';
 import {can} from './permissions.js';
-import {login,logout,watchSession} from './auth.js';
+import {login,logout,sendReset,watchSession} from './auth.js';
 import {
   DEFAULT_GRADING_SCALE,
   DEFAULT_FEE_PACKAGES,
   getSchools,getSchool,updateSchoolProfile,updateSchoolSettings,setSchoolActive,
   getSchoolCollection,addSchoolRecord,updateSchoolRecord,deleteSchoolRecord,
-  addSchoolRecordsBatch,getSchoolCounts
+  addSchoolRecordsBatch,getSchoolCounts,getSchoolUsers
 } from './data.js';
 import {httpsCallable} from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js';
 import {$,toast,escapeHTML,modal} from './ui.js';
@@ -28,12 +28,13 @@ const menu=[
   ['expenses','↗','Expenses'],
   ['payroll','＄','Payroll'],
   ['reports','▥','Reports'],
+  ['users','👤','Staff Accounts'],
   ['settings','⚙','Settings']
 ];
 
 const ROLE_MENUS = {
   super_admin: ['dashboard','schools','reports','settings'],
-  school_admin: ['dashboard','schools','students','teachers','classes','subjects','attendance','exams','results','payments','expenses','payroll','reports','settings'],
+  school_admin: ['dashboard','schools','students','teachers','classes','subjects','attendance','exams','results','payments','expenses','payroll','reports','users','settings'],
   registrar: ['dashboard','students','teachers','classes','subjects','attendance','results'],
   finance: ['dashboard','students','payments','expenses','payroll'],
   teacher: ['dashboard','students','classes','subjects','attendance','exams','results'],
@@ -310,6 +311,7 @@ async function renderPage(){
     if(activePage==='results') return resultsPage(root);
     if(activePage==='reports') return schoolReportsPage(root);
     if(activePage==='settings') return schoolSettingsPage(root);
+    if(activePage==='users') return usersPage(root);
     return recordsPage(root,activePage);
   }catch(e){
     root.innerHTML=`<div class="card"><b>Unable to load this section</b><p class="muted">${escapeHTML(e.message)}</p></div>`;
@@ -706,6 +708,68 @@ function superSettingsPage(root){
       <p class="muted" style="font-size:12px">Each school administrator can customize their own Grading Scale, Pass Mark, and Academic Year inside their school workspace Settings.</p>
     </div>
   </div>`;
+}
+
+/* =========================================================
+   STAFF ACCOUNTS (SCHOOL ADMIN ONLY)
+   ========================================================= */
+const STAFF_ROLE_LABELS = {registrar:'Registrar', finance:'Finance', teacher:'Teacher'};
+
+async function usersPage(root){
+  const users = (await getSchoolUsers(session.profile.schoolId))
+    .sort((a,b)=>String(a.name||'').localeCompare(String(b.name||'')));
+
+  root.innerHTML = welcome('Staff Accounts','Create sign-ins for your registrar, finance staff and teachers.','<button class="btn" id="add-user">＋ Add Account</button>') +
+  `<div class="card"><div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
+    <tbody>${users.map(u=>`<tr>
+      <td><b>${escapeHTML(u.name||'')}</b></td>
+      <td>${escapeHTML(u.email||'')}</td>
+      <td>${escapeHTML(STAFF_ROLE_LABELS[u.role] || String(u.role||'').replaceAll('_',' '))}</td>
+      <td><span class="pill ${u.active?'':'off'}">${u.active?'Active':'Inactive'}</span></td>
+      <td class="actions">${STAFF_ROLE_LABELS[u.role]?`
+        <button class="btn secondary small" data-reset="${escapeHTML(u.email||'')}">Send password reset</button>
+        <button class="btn small ${u.active?'danger':'secondary'}" data-uid="${escapeHTML(u.id)}" data-active="${!u.active}">${u.active?'Deactivate':'Activate'}</button>`:'—'}</td>
+    </tr>`).join('')||'<tr><td colspan="5" class="empty">No accounts yet.</td></tr>'}</tbody>
+  </table></div></div>`;
+
+  root.querySelectorAll('[data-reset]').forEach(b=>b.onclick=async()=>{
+    try{ await sendReset(b.dataset.reset); toast('Password reset email sent'); }catch(e){ toast(e.message); }
+  });
+  root.querySelectorAll('[data-uid]').forEach(b=>b.onclick=async()=>{
+    b.disabled=true;
+    try{
+      await httpsCallable(functions,'setSchoolUserActive')({uid:b.dataset.uid, active:b.dataset.active==='true'});
+      toast('Account updated');
+      renderPage();
+    }catch(e){ b.disabled=false; toast(e.message); }
+  });
+  $('#add-user').onclick=showCreateUser;
+}
+
+function showCreateUser(){
+  const m=modal('Add staff account',`<form id="user-form">
+    <div class="field"><label>Full name *</label><input name="name" required maxlength="100"></div>
+    <div class="field"><label>Email *</label><input name="email" type="email" required></div>
+    <div class="field"><label>Role *</label><select name="role">${Object.entries(STAFF_ROLE_LABELS).map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select></div>
+    <div class="field"><label>Temporary password * (min 8 characters)</label><input name="password" type="password" minlength="8" required autocomplete="new-password"></div>
+  </form>`);
+  m.save.onclick=async()=>{
+    const f=$('#user-form',m.root);
+    if(!f.reportValidity()) return;
+    m.save.disabled=true;
+    m.save.textContent='Creating…';
+    try{
+      await httpsCallable(functions,'createSchoolUser')(Object.fromEntries(new FormData(f)));
+      m.close();
+      toast('Account created');
+      renderPage();
+    }catch(e){
+      m.save.disabled=false;
+      m.save.textContent='Save';
+      toast(e.message||'Could not create account');
+    }
+  };
 }
 
 /* =========================================================
