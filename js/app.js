@@ -1481,6 +1481,7 @@ async function resultsPage(root){
     </div>`;
 
     const drawEntries = () => {
+      $('[data-rtab="entries"]').textContent = `📋 Subject Score Entries (${results.length})`;
       const q = $('#res-search').value.toLowerCase();
       const semF = $('#res-sem-filter').value;
       const grF = $('#res-grade-filter').value;
