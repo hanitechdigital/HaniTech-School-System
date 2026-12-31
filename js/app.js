@@ -1,6 +1,7 @@
 import {auth,functions} from './firebase.js';
 import {can} from './permissions.js';
 import {classKey} from './links.js';
+import {uploadPhoto,removePhoto,isNewPhoto} from './photos.js';
 import {login,logout,sendReset,watchSession} from './auth.js';
 import {
   DEFAULT_GRADING_SCALE,
@@ -2151,7 +2152,10 @@ async function resizePhoto(file){
     ctx.fillRect(0,0,w,h);
     const dw = img.naturalWidth*scale, dh = img.naturalHeight*scale;
     ctx.drawImage(img, (w-dw)/2, (h-dh)/2, dw, dh);
-    return canvas.toDataURL('image/jpeg', 0.75);
+    // Lower the quality until the file is small: about 30 KB at most.
+    let quality = 0.75, out = canvas.toDataURL('image/jpeg', quality);
+    while(out.length > 40000 && quality > 0.4) out = canvas.toDataURL('image/jpeg', quality -= 0.1);
+    return out;
   }catch{
     throw new Error('Could not read this image. Please choose a JPG or PNG photo.');
   }finally{
@@ -2266,8 +2270,14 @@ const SAMPLE_ROWS = {
           data[key] = String(raw[key]||'').trim();
         }
       }
-      if(hasPhoto) data.photo = photo;
+      let uploaded = '';
+      const oldPhoto = existing?.photo || '';
+      m.save.disabled = true;
       try{
+        if(hasPhoto){
+          if(isNewPhoto(photo)) uploaded = await uploadPhoto(id,cfg.collection,photo);
+          data.photo = uploaded || photo;
+        }
         if(isEdit){
           await updateSchoolRecord(id,cfg.collection,existing.id,data);
           Object.assign(existing, data);
@@ -2277,9 +2287,14 @@ const SAMPLE_ROWS = {
           rows.unshift({id:ref.id,...data});
           toast('Record saved');
         }
+        if(oldPhoto && hasPhoto && oldPhoto !== data.photo) await removePhoto(oldPhoto);
         m.close();
         draw();
-      }catch(e){toast(e.message);}
+      }catch(e){
+        await removePhoto(uploaded); // the record was not saved, so do not keep its photo
+        m.save.disabled = false;
+        toast(e.message);
+      }
     };
   };
 
@@ -2338,7 +2353,9 @@ const SAMPLE_ROWS = {
         btn.onclick = async () => {
           if(!confirm('Are you sure you want to delete this record?')) return;
           try{
+            const photo = rows.find(x=>x.id===btn.dataset.delRec)?.photo;
             await deleteSchoolRecord(id,cfg.collection,btn.dataset.delRec);
+            await removePhoto(photo);
             const idx = rows.findIndex(x=>x.id===btn.dataset.delRec);
             if(idx>-1) rows.splice(idx,1);
             draw();

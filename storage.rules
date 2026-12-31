@@ -1,0 +1,27 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function profile() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+    function isMember(schoolId) {
+      return request.auth != null
+        && profile().active == true
+        && profile().schoolId == schoolId
+        && firestore.get(/databases/(default)/documents/schools/$(schoolId)).data.active == true;
+    }
+    function canManage(schoolId, kind) {
+      return isMember(schoolId)
+        && (profile().role == 'school_admin' || (profile().role == 'registrar' && kind == 'students'));
+    }
+
+    match /schools/{schoolId}/{kind}/{fileName} {
+      allow read: if isMember(schoolId);
+      allow create: if kind in ['students', 'teachers']
+        && canManage(schoolId, kind)
+        && request.resource.size < 100 * 1024
+        && request.resource.contentType == 'image/jpeg';
+      allow delete: if canManage(schoolId, kind);
+    }
+  }
+}
