@@ -46,6 +46,11 @@ service cloud.firestore {
     function onRoster(schoolId, classId, ids) {
       return ids.hasOnly(get(/databases/$(database)/documents/schoolData/$(schoolId)/rosters/$(classId)).data.studentIds);
     }
+    // A teacher with assigned subjects writes results for those only; with none assigned, for all (class teacher).
+    function mySubject(data) {
+      let own = userProfile().get('subjects', []);
+      return own.size() == 0 || data.get('subject', '') in own;
+    }
     function classScoped(name) {
       return name in ['students', 'attendance', 'results', 'summaries'];
     }
@@ -99,7 +104,8 @@ service cloud.firestore {
         || schoolRole(schoolId) == 'school_admin'
         || canCreateOrUpdate(schoolRole(schoolId), collectionName)
         || (schoolRole(schoolId) == 'teacher' && collectionName == 'results'
-          && inMyClasses(request.resource.data) && matchesStudent(schoolId, request.resource.data))
+          && inMyClasses(request.resource.data) && matchesStudent(schoolId, request.resource.data)
+          && mySubject(request.resource.data))
         || (schoolRole(schoolId) == 'teacher' && collectionName == 'attendance'
           && isOwnSheet(recordId, request.resource.data)
           && onRoster(schoolId, request.resource.data.classId, request.resource.data.entries.keys()))
@@ -110,7 +116,8 @@ service cloud.firestore {
         || canCreateOrUpdate(schoolRole(schoolId), collectionName)
         || (schoolRole(schoolId) == 'teacher' && collectionName == 'results'
           && inMyClasses(resource.data) && inMyClasses(request.resource.data)
-          && matchesStudent(schoolId, request.resource.data))
+          && matchesStudent(schoolId, request.resource.data)
+          && mySubject(resource.data) && mySubject(request.resource.data))
         || (schoolRole(schoolId) == 'teacher' && collectionName == 'attendance'
           && isOwnSheet(recordId, resource.data) && isOwnSheet(recordId, request.resource.data)
           && onRoster(schoolId, request.resource.data.classId,

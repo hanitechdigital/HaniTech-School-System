@@ -74,9 +74,11 @@ exports.setTeacherClasses=onCall({region:'us-central1',cors:true},async request=
   const d=request.data||{};
   // 30 is the most values a Firestore "in" query accepts.
   if(typeof d.uid!=='string'||!d.uid||d.uid.includes('/')||!Array.isArray(d.classIds)||d.classIds.length>30||!d.classIds.every(c=>typeof c==='string'&&c))throw new HttpsError('invalid-argument','Choose a teacher and at most 30 classes.');
+  const subjects=d.subjects===undefined?null:d.subjects;
+  if(subjects!==null&&(!Array.isArray(subjects)||subjects.length>30||!subjects.every(x=>typeof x==='string'&&x.trim()&&x.length<=100)))throw new HttpsError('invalid-argument','Choose at most 30 subjects.');
   const ref=db.doc(`users/${d.uid}`),p=(await ref.get()).data();
   if(!p||p.schoolId!==admin.schoolId||p.role!=='teacher')throw new HttpsError('permission-denied','You can only assign classes to teachers in your own school.');
-  await ref.update({classIds:[...new Set(d.classIds)],updatedAt:FieldValue.serverTimestamp()});
+  await ref.update({classIds:[...new Set(d.classIds)],...(subjects&&{subjects:[...new Set(subjects.map(x=>x.trim()))]}),updatedAt:FieldValue.serverTimestamp()});
   return {uid:d.uid};
 });
 const {summarize,yearKey}=require('./rankings');

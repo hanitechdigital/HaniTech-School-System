@@ -47,6 +47,8 @@ const ROLE_MENUS = {
 
 const role = ()=>session?.profile?.role;
 const canRead = name=>can(role(),'r',name);
+// Mirrors mySubject() in firestore.rules: a teacher with no assigned subjects may enter all of them.
+const mySubject = name=>role()!=='teacher' || !(session.profile.subjects||[]).length || session.profile.subjects.includes(String(name||'').trim());
 const canWrite = name=>can(role(),'c',name);
 const canEdit = name=>can(role(),'u',name);
 const canDelete = name=>can(role(),'d',name);
@@ -761,7 +763,7 @@ async function usersPage(root){
       <td>${escapeHTML(u.email||'')}</td>
       <td>${escapeHTML(MANAGED_ROLE_LABELS[u.role] || String(u.role||'').replaceAll('_',' '))}</td>
       <td><span class="pill ${u.active?'':'off'}">${u.active?'Active':'Inactive'}</span></td>
-      <td class="actions">${u.role==='teacher'?`<button class="btn secondary small" data-classes="${escapeHTML(u.id)}">Classes (${(u.classIds||[]).length})</button>`:''}${MANAGED_ROLE_LABELS[u.role]?`
+      <td class="actions">${u.role==='teacher'?`<button class="btn secondary small" data-classes="${escapeHTML(u.id)}">Classes (${(u.classIds||[]).length}) & subjects (${(u.subjects||[]).length||'all'})</button>`:''}${MANAGED_ROLE_LABELS[u.role]?`
         <button class="btn secondary small" data-reset="${escapeHTML(u.email||'')}">Send password reset</button>
         <button class="btn small ${u.active?'danger':'secondary'}" data-uid="${escapeHTML(u.id)}" data-active="${!u.active}">${u.active?'Deactivate':'Activate'}</button>`:'—'}</td>
     </tr>`).join('')||'<tr><td colspan="5" class="empty">No accounts yet.</td></tr>'}</tbody>
@@ -787,17 +789,22 @@ async function showAssignClasses(teacher){
   const classes = await getSchoolCollection(session.profile.schoolId,'classes',200);
   const options = new Map(classes.map(c=>[classKey(c.name,c.section),`${c.name} ${c.section||''}`]).filter(([key])=>key));
   const current = new Set(teacher.classIds||[]);
-  const m=modal(`Classes for ${teacher.name||'teacher'}`, options.size
-    ? `<form id="assign-form">${[...options].sort((a,b)=>a[1].localeCompare(b[1],undefined,{numeric:true})).map(([key,label])=>`<label style="display:block;padding:6px 0"><input type="checkbox" name="classId" value="${escapeHTML(key)}" ${current.has(key)?'checked':''}> ${escapeHTML(label)}</label>`).join('')}</form><div class="hint">The teacher sees the change after signing in again.</div>`
+  const subjectNames = [...new Set((await getSchoolCollection(session.profile.schoolId,'subjects',200)).map(x=>String(x.name||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+  const mine = new Set(teacher.subjects||[]);
+  const box = (name,value,label,on)=>`<label style="display:block;padding:6px 0"><input type="checkbox" name="${name}" value="${escapeHTML(value)}" ${on?'checked':''}> ${escapeHTML(label)}</label>`;
+  const m=modal(`Classes and subjects for ${teacher.name||'teacher'}`, options.size
+    ? `<form id="assign-form"><b>Classes</b>${[...options].sort((a,b)=>a[1].localeCompare(b[1],undefined,{numeric:true})).map(([key,label])=>box('classId',key,label,current.has(key))).join('')}
+       <b style="display:block;margin-top:12px">Subjects the teacher can enter scores for</b><div class="hint">Tick none for a class teacher who enters all subjects.</div>${subjectNames.map(n=>box('subject',n,n,mine.has(n))).join('')||'<p class="muted">No subjects added yet.</p>'}</form><div class="hint">The teacher sees the change after signing in again.</div>`
     : '<p class="muted">Add classes on the Classes &amp; Sections page first.</p>', {hideSave:!options.size});
   if(!options.size) return;
   m.save.onclick=async()=>{
     m.save.disabled=true;
     try{
       const classIds=[...m.root.querySelectorAll('[name="classId"]:checked')].map(x=>x.value);
-      await httpsCallable(functions,'setTeacherClasses')({uid:teacher.id, classIds});
+      const subjects=[...m.root.querySelectorAll('[name="subject"]:checked')].map(x=>x.value);
+      await httpsCallable(functions,'setTeacherClasses')({uid:teacher.id, classIds, subjects});
       m.close();
-      toast('Classes saved');
+      toast('Assignment saved');
       renderPage();
     }catch(e){ m.save.disabled=false; toast(e.message); }
   };
@@ -1494,7 +1501,7 @@ async function resultsPage(root){
         const mx = Number(r.maxScore||100)||100;
         const text = `${Number(r.score||0)}${mx===100?'':' / '+mx}`;
         return `<div class="actions" style="flex-wrap:nowrap">
-          ${editable?`<button class="btn secondary small" data-edit-res="${r.id}" title="Edit">${text} ✎</button>`:`<b>${text}</b>`}
+          ${editable&&mySubject(r.subject)?`<button class="btn secondary small" data-edit-res="${r.id}" title="Edit">${text} ✎</button>`:`<b>${text}</b>`}
           ${deletable?`<button class="btn danger small" data-del-res="${r.id}" title="Delete">✕</button>`:''}
         </div>`;
       };
@@ -1573,11 +1580,11 @@ async function resultsPage(root){
       const saved = results.filter(r=>(r.studentId===st.id || same(r.admissionNo,st.admissionNo)) && (r.semester||'Semester 1')===semester && same(r.exam,exam));
       const ofGrade = subjects.filter(x=>gradeKey(x.grade)===gradeKey(st.grade));
       const names = [...new Set([...(ofGrade.length?ofGrade:subjects).map(x=>String(x.name||'').trim()), ...saved.map(r=>String(r.subject||'').trim())].filter(Boolean))].sort((a,b)=>a.localeCompare(b));
-      rows = names.map(subject=>({subject, old:saved.find(r=>same(r.subject,subject))}));
+      rows = names.filter(mySubject).map(subject=>({subject, old:saved.find(r=>same(r.subject,subject))}));
       $('#sh-subjects', m.root).innerHTML = rows.map((row,i)=>`<div class="field">
         <label>${escapeHTML(row.subject)}${row.old?` (saved, out of ${Number(row.old.maxScore||100)})`:''}</label>
         <input type="number" step="0.1" min="0" data-score="${i}" value="${row.old?.score??''}" placeholder="Leave empty to skip">
-      </div>`).join('');
+      </div>`).join('') || '<p class="muted">None of your assigned subjects apply to this student.</p>';
     };
     ['#sh-student','#sh-semester','#sh-exam'].forEach(sel=>$(sel, m.root).onchange = drawSubjects);
 
@@ -1704,6 +1711,7 @@ async function resultsPage(root){
       const score = Number(raw.score);
       const maxScore = Number(raw.maxScore);
       if(score > maxScore) return toast('Score cannot exceed Maximum Score.');
+      if(!mySubject(raw.subject)) return toast('You can only enter scores for your assigned subjects.');
       const pct = (score/maxScore)*100;
       const gObj = computeGrade(pct);
 
