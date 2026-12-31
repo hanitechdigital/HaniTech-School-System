@@ -856,7 +856,7 @@ async function schoolSettingsPage(root){
     tbody.innerHTML = packages.map((pkg, idx)=>`<tr>
       <td><input data-pfield="name" data-idx="${idx}" value="${escapeHTML(pkg.name)}" placeholder="e.g. Tuition Fee" style="max-width:160px;padding:7px 9px;border:1px solid #dfe5ee;border-radius:8px;font-weight:700" ${editable?'':'readonly'}></td>
       <td><input data-pfield="amount" data-idx="${idx}" type="number" min="0" step="1" value="${Number(pkg.amount||0)}" style="max-width:110px;padding:7px 9px;border:1px solid #dfe5ee;border-radius:8px;font-weight:700" ${editable?'':'readonly'}></td>
-      <td><select data-pfield="billingCycle" data-idx="${idx}" style="padding:7px 9px;border:1px solid #dfe5ee;border-radius:8px" ${editable?'disabled':''}>${['Monthly','Semester','Annual','One-Time'].map(c=>`<option ${pkg.billingCycle===c?'selected':''}>${c}</option>`).join('')}</select></td>
+      <td><select data-pfield="billingCycle" data-idx="${idx}" style="padding:7px 9px;border:1px solid #dfe5ee;border-radius:8px" ${editable?'':'disabled'}>${['Monthly','Semester','Annual','One-Time'].map(c=>`<option ${pkg.billingCycle===c?'selected':''}>${c}</option>`).join('')}</select></td>
       <td><input data-pfield="grade" data-idx="${idx}" value="${escapeHTML(pkg.grade||'All Grades')}" placeholder="All Grades or Grade 8" style="max-width:120px;padding:7px 9px;border:1px solid #dfe5ee;border-radius:8px" ${editable?'':'readonly'}></td>
       ${editable?`<td><button class="btn danger small" data-del-pkg="${idx}">x</button></td>`:''}
     </tr>`).join('');
