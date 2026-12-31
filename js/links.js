@@ -35,3 +35,12 @@ export function linkFields(collectionName,data,student,yearId,isNew){
   if(isNew){ out.yearId = yearId; out.classId = classKey(student.grade,student.section); }
   return out;
 }
+
+// Student attendance is one document per class per day; this turns it back into one row per student.
+export const sheetId = (date,classId) => `${date}_${classId}`;
+
+export function attendanceRows(id,data){
+  if(!data.entries) return [{id,...data}]; // staff or single records
+  const {entries,...sheet} = data;
+  return Object.entries(entries).map(([studentId,e])=>({...sheet,...e,studentId,id:`${id}::${studentId}`}));
+}

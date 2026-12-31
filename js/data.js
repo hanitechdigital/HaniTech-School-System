@@ -1,7 +1,7 @@
 import {db} from './firebase.js';
-import {DEFAULT_ACADEMIC_YEAR,NEEDS_STUDENT,MAY_HAVE_STUDENT,yearKey,classKey,admissionOf,linkFields} from './links.js';
+import {DEFAULT_ACADEMIC_YEAR,NEEDS_STUDENT,MAY_HAVE_STUDENT,yearKey,classKey,admissionOf,linkFields,sheetId,attendanceRows} from './links.js';
 import {
-  collection,doc,getDoc,getDocs,query,where,orderBy,limit,addDoc,updateDoc,deleteDoc,serverTimestamp,writeBatch
+  collection,doc,getDoc,getDocs,query,where,orderBy,limit,addDoc,updateDoc,deleteDoc,serverTimestamp,writeBatch,deleteField
 } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
 
 export const DEFAULT_GRADING_SCALE = [
@@ -75,11 +75,13 @@ const CLASS_SCOPED = ['students','attendance','results'];
 
 export async function getSchoolCollection(schoolId,name,max=500){
   const base = collection(db,'schoolData',schoolId,name);
+  // When the limit is reached, keep the latest attendance rather than the oldest.
+  const newest = name==='attendance' ? [orderBy('date','desc')] : [];
   const queries = classScope && CLASS_SCOPED.includes(name)
-    ? (classScope.length ? [query(base,where('classId','in',classScope.slice(0,30)),limit(max))] : [])
-    : [query(base,limit(max))];
+    ? (classScope.length ? [query(base,where('classId','in',classScope.slice(0,30)),...newest,limit(max))] : [])
+    : [query(base,...newest,limit(max))];
   const snaps = await Promise.all(queries.map(q=>getDocs(q)));
-  return snaps.flatMap(s=>s.docs.map(d=>({id:d.id,...d.data()})));
+  return snaps.flatMap(s=>s.docs.flatMap(d=>name==='attendance' ? attendanceRows(d.id,d.data()) : [{id:d.id,...d.data()}]));
 }
 
 const isLinked = name => NEEDS_STUDENT.includes(name) || MAY_HAVE_STUDENT.includes(name);
@@ -106,6 +108,18 @@ async function studentsByAdmission(schoolId){
   return new Map(list.map(s=>[String(s.admissionNo||'').trim(),s]));
 }
 
+// A student's attendance goes into their class sheet for that day. Saving again overwrites their status.
+function sheetWrites(schoolId,records){
+  const sheets = new Map(), singles = [];
+  for(const r of records){
+    if(!r.studentId || !r.classId || !r.date){ singles.push(r); continue; }
+    const id = sheetId(r.date,r.classId);
+    if(!sheets.has(id)) sheets.set(id,{date:r.date,classId:r.classId,yearId:r.yearId,grade:r.grade||'',section:r.section||'',entries:{}});
+    sheets.get(id).entries[r.studentId] = {personName:r.personName||'',personId:r.personId||'',status:r.status};
+  }
+  return {singles, sheets:[...sheets].map(([id,data])=>[rec(schoolId,'attendance',id),{...data,updatedAt:serverTimestamp()},{merge:true}])};
+}
+
 // The enrollment records which class a student was in for a given academic year.
 function enrollment(schoolId,yearId,studentId,student){
   return [rec(schoolId,'enrollments',`${yearId}_${studentId}`),
@@ -126,6 +140,15 @@ export async function addSchoolRecord(schoolId,name,data){
   if(isLinked(name)){
     const student = await findStudent(schoolId,admissionOf(name,data));
     links = linkFields(name,data,student,await currentYear(schoolId),true);
+  }
+  if(name === 'attendance'){
+    const {sheets} = sheetWrites(schoolId,[{...data,...links}]);
+    if(sheets.length){
+      const [ref,sheet,options] = sheets[0], batch = writeBatch(db);
+      batch.set(ref,sheet,options);
+      await batch.commit();
+      return {id:`${ref.id}::${links.studentId}`};
+    }
   }
   return addDoc(col(schoolId,name),{...data,...links,createdAt:serverTimestamp()});
 }
@@ -155,6 +178,10 @@ export async function deleteSchoolRecord(schoolId,name,recordId){
     batch.delete(rec(schoolId,'enrollments',`${await currentYear(schoolId)}_${recordId}`));
     return batch.commit();
   }
+  if(name === 'attendance' && recordId.includes('::')){
+    const [sheet,studentId] = recordId.split('::');
+    return updateDoc(rec(schoolId,name,sheet),{[`entries.${studentId}`]:deleteField(),updatedAt:serverTimestamp()});
+  }
   return deleteDoc(rec(schoolId,name,recordId));
 }
 
@@ -174,6 +201,17 @@ export async function addSchoolRecordsBatch(schoolId,name,records){
     try{ return {...item,...linkFields(name,item,students.get(admissionOf(name,item)),yearId,true)}; }
     catch(e){ throw new Error(`Row ${i+1}: ${e.message}`); }
   });
+
+  if(name === 'attendance'){
+    const {sheets,singles} = sheetWrites(schoolId,prepared);
+    const writes = [...sheets, ...singles.map(item=>[doc(col(schoolId,name)),{...item,createdAt:serverTimestamp()}])];
+    for(let i=0; i<writes.length; i+=450){
+      const batch = writeBatch(db);
+      for(const w of writes.slice(i,i+450)) batch.set(...w);
+      await batch.commit();
+    }
+    return;
+  }
 
   // Each student is two writes. For teachers the rules read one student per row, and a batch
   // allows 20 such reads, so their batches are small.
