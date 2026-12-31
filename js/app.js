@@ -1461,20 +1461,7 @@ async function resultsPage(root){
       </div>
       <div class="table-wrap">
         <table>
-          <thead>
-            <tr>
-              <th>Student</th>
-              <th>Admission</th>
-              <th>Grade / Sec</th>
-              <th>Semester</th>
-              <th>Subject</th>
-              <th>Exam</th>
-              <th>Score</th>
-              <th>%</th>
-              <th>Grade</th>
-              ${(editable||deletable)?'<th>Actions</th>':''}
-            </tr>
-          </thead>
+          <thead id="res-entry-head"></thead>
           <tbody id="res-entry-rows"></tbody>
         </table>
       </div>
@@ -1493,27 +1480,44 @@ async function resultsPage(root){
         return matchQ && matchSem && matchGr;
       });
 
-      $('#res-entry-rows').innerHTML = filtered.map(r=>{
-        const sc = Number(r.score||0);
-        const mx = Number(r.maxScore||100) || 100;
-        const pct = (sc/mx)*100;
-        const gObj = computeGrade(pct);
-        return `<tr>
-          <td><b>${escapeHTML(r.studentName||'—')}</b></td>
-          <td>${escapeHTML(r.admissionNo||'—')}</td>
-          <td>${escapeHTML(r.grade||'—')} ${escapeHTML(r.section||'')}</td>
-          <td><span class="pill info">${escapeHTML(r.semester||'Semester 1')}</span></td>
-          <td>${escapeHTML(r.subject||'—')}</td>
-          <td>${escapeHTML(r.exam||'—')}</td>
-          <td><b>${sc}</b> / ${mx}</td>
-          <td>${pct.toFixed(1)}%</td>
-          <td><span class="grade-badge">${escapeHTML(gObj.grade)}</span></td>
-          ${(editable||deletable)?`<td class="actions">
-            ${editable?`<button class="btn secondary small" data-edit-res="${r.id}">Edit</button>`:''}
-            ${deletable?`<button class="btn danger small" data-del-res="${r.id}">Delete</button>`:''}
-          </td>`:''}
-        </tr>`;
-      }).join('') || `<tr><td colspan="10" class="empty">No score entries found.</td></tr>`;
+      // One row per student, semester and exam; each subject is a column.
+      const subjectOf = r=>String(r.subject||'—').trim();
+      const columns = [...new Set(filtered.map(subjectOf))].sort((x,y)=>x.localeCompare(y));
+      const rows = new Map();
+      for(const r of filtered){
+        const key = JSON.stringify([r.studentId||r.admissionNo, r.semester||'Semester 1', r.exam||'']);
+        if(!rows.has(key)) rows.set(key,[]);
+        rows.get(key).push(r);
+      }
+      const percent = r=>Number(r.score||0)/(Number(r.maxScore||100)||100)*100;
+      const scoreCell = r=>{
+        const mx = Number(r.maxScore||100)||100;
+        const text = `${Number(r.score||0)}${mx===100?'':' / '+mx}`;
+        return `<div class="actions" style="flex-wrap:nowrap">
+          ${editable?`<button class="btn secondary small" data-edit-res="${r.id}" title="Edit">${text} ✎</button>`:`<b>${text}</b>`}
+          ${deletable?`<button class="btn danger small" data-del-res="${r.id}" title="Delete">✕</button>`:''}
+        </div>`;
+      };
+
+      $('#res-entry-head').innerHTML = `<tr><th>Student</th><th>Admission</th><th>Grade / Sec</th><th>Semester</th><th>Exam</th>
+        ${columns.map(c=>`<th>${escapeHTML(c)}</th>`).join('')}<th>Average</th><th>Grade</th></tr>`;
+
+      $('#res-entry-rows').innerHTML = [...rows.values()]
+        .sort((x,y)=>String(x[0].studentName||'').localeCompare(String(y[0].studentName||'')))
+        .map(list=>{
+          const r = list[0];
+          const avg = list.reduce((sum,x)=>sum+percent(x),0)/list.length;
+          return `<tr>
+            <td><b>${escapeHTML(r.studentName||'—')}</b></td>
+            <td>${escapeHTML(r.admissionNo||'—')}</td>
+            <td>${escapeHTML(r.grade||'—')} ${escapeHTML(r.section||'')}</td>
+            <td><span class="pill info">${escapeHTML(r.semester||'Semester 1')}</span></td>
+            <td>${escapeHTML(r.exam||'—')}</td>
+            ${columns.map(c=>`<td>${list.filter(x=>subjectOf(x)===c).map(scoreCell).join('')||'—'}</td>`).join('')}
+            <td><b>${avg.toFixed(1)}%</b></td>
+            <td><span class="grade-badge">${escapeHTML(computeGrade(avg).grade)}</span></td>
+          </tr>`;
+        }).join('') || `<tr><td colspan="7" class="empty">No score entries found.</td></tr>`;
 
       view.querySelectorAll('[data-edit-res]').forEach(btn=>{
         btn.onclick = () => {
