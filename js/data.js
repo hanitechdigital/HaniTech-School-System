@@ -1,7 +1,7 @@
 import {db} from './firebase.js';
 import {DEFAULT_ACADEMIC_YEAR,NEEDS_STUDENT,MAY_HAVE_STUDENT,yearKey,classKey,admissionOf,linkFields,sheetId,attendanceRows} from './links.js';
 import {
-  collection,doc,getDoc,getDocs,query,where,orderBy,limit,addDoc,updateDoc,deleteDoc,serverTimestamp,writeBatch,deleteField
+  collection,doc,getDoc,getDocs,query,where,orderBy,limit,addDoc,updateDoc,deleteDoc,serverTimestamp,writeBatch,deleteField,startAfter,startAt,endAt,getCountFromServer
 } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
 
 export const DEFAULT_GRADING_SCALE = [
@@ -230,7 +230,11 @@ export async function addSchoolRecordsBatch(schoolId,name,records){
 export async function getSchoolCounts(schoolId,names=['students','teachers','classes']){
   const out = {};
   for(const n of names){
-    out[n] = (await getSchoolCollection(schoolId,n,1000)).length;
+    // Count on the server, without downloading the records.
+    const base = col(schoolId,n);
+    if(classScope && CLASS_SCOPED.includes(n) && !classScope.length){ out[n] = 0; continue; }
+    const q = classScope && CLASS_SCOPED.includes(n) ? query(base,where('classId','in',classScope.slice(0,30))) : base;
+    out[n] = (await getCountFromServer(q)).data().count;
   }
   return out;
 }
@@ -245,4 +249,34 @@ export async function getWhere(schoolId,name,filters){
   const conditions = Object.entries(filters).map(([field,value])=>where(field,'==',value));
   const s = await getDocs(query(col(schoolId,name),...conditions));
   return s.docs.flatMap(d=>name==='attendance' ? attendanceRows(d.id,d.data()) : [{id:d.id,...d.data()}]);
+}
+
+export const PAGE_SIZE = 50;
+
+// The class condition for a student query; null means a teacher has nothing to see.
+function classCondition(classId){
+  if(classId) return [where('classId','==',classId)];
+  if(!classScope) return [];
+  return classScope.length ? [where('classId','in',classScope.slice(0,30))] : null;
+}
+
+// One page of students in name order. Pass the returned cursor to get the next page.
+export async function getStudentsPage(schoolId,{classId='',cursor=null}={}){
+  const conditions = classCondition(classId);
+  if(!conditions) return {rows:[],cursor:null};
+  const s = await getDocs(query(col(schoolId,'students'),...conditions,orderBy('fullName'),...(cursor?[startAfter(cursor)]:[]),limit(PAGE_SIZE)));
+  return {rows:s.docs.map(d=>({id:d.id,...d.data()})), cursor:s.docs.length===PAGE_SIZE ? s.docs.at(-1) : null};
+}
+
+// Finds students by the start of their name, or by exact admission number.
+export async function searchStudents(schoolId,term,classId=''){
+  const conditions = classCondition(classId);
+  if(!conditions) return [];
+  const name = term.charAt(0).toUpperCase() + term.slice(1);
+  const [byName,byNumber] = await Promise.all([
+    getDocs(query(col(schoolId,'students'),...conditions,orderBy('fullName'),startAt(name),endAt(name+'\uf8ff'),limit(PAGE_SIZE))),
+    // A teacher's admission numbers are matched within their classes, which the rules require.
+    getDocs(query(col(schoolId,'students'),...conditions,where('admissionNo','==',term),limit(1)))
+  ]);
+  return [...new Map([...byNumber.docs,...byName.docs].map(d=>[d.id,{id:d.id,...d.data()}])).values()];
 }

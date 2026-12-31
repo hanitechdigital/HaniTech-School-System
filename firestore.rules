@@ -46,7 +46,7 @@ service cloud.firestore {
     }
     function canRead(role, name) {
       return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects', 'teachers', 'attendance', 'exams', 'results', 'summaries'])
-        || (role == 'finance' && name in ['students', 'payments', 'expenses', 'payroll'])
+        || (role == 'finance' && name in ['students', 'classes', 'payments', 'expenses', 'payroll'])
         || (role == 'teacher' && name in ['classes', 'subjects', 'exams']);
     }
     function canCreateOrUpdate(role, name) {

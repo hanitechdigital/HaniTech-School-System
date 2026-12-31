@@ -8,7 +8,7 @@ import {
   DEFAULT_FEE_PACKAGES,
   getSchools,getSchool,updateSchoolProfile,updateSchoolSettings,setSchoolActive,
   getSchoolCollection,addSchoolRecord,updateSchoolRecord,deleteSchoolRecord,
-  addSchoolRecordsBatch,getSchoolCounts,getSchoolUsers,setClassScope,getWhere
+  addSchoolRecordsBatch,getSchoolCounts,getSchoolUsers,setClassScope,getWhere,getStudentsPage,searchStudents
 } from './data.js';
 import {httpsCallable} from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js';
 import {$,toast,escapeHTML,modal} from './ui.js';
@@ -2199,15 +2199,32 @@ async function recordsPage(root,page){
   const editable = canEdit(cfg.collection);
 
   let [rows, allStudents, allResults] = await Promise.all([
-    getSchoolCollection(id,cfg.collection,500),
-    page==='students' ? Promise.resolve([]) : Promise.resolve([]),
+    page==='students' ? Promise.resolve([]) : getSchoolCollection(id,cfg.collection,500),
+    Promise.resolve([]),
     Promise.resolve([])
   ]);
-  if(page==='students') allStudents = rows;
+  // Students are loaded a page at a time, so the school can have any number of them.
+  const paged = page==='students';
+  const classList = paged ? await classOptions() : [];
+  let cursor = null, request = 0;
+  const loadStudents = async (more=false) => {
+    const mine = ++request;
+    const term = $('#record-search').value.trim(), classId = $('#record-class-filter').value;
+    try{
+      const result = term ? {rows:await searchStudents(id,term,classId), cursor:null}
+                          : await getStudentsPage(id,{classId, cursor:more?cursor:null});
+      if(mine!==request || !$('#record-rows')) return; // a newer search or another page took over
+      if(!more) rows.length = 0;
+      rows.push(...result.rows);
+      cursor = result.cursor;
+      $('#load-more').hidden = !cursor;
+      draw();
+    }catch(e){ toast(e.message); }
+  };
 
   const hasPhoto = page==='students' || page==='teachers';
   const hasAmount = cfg.fields.some(f=>f[0]==='amount');
-  const hasGrade = cfg.fields.some(f=>f[0]==='grade');
+  const hasGrade = !paged && cfg.fields.some(f=>f[0]==='grade');
   const uniqueGrades = hasGrade ? [...new Set(rows.map(r=>r.grade).filter(Boolean))].sort() : [];
 
 
@@ -2229,7 +2246,8 @@ const SAMPLE_ROWS = {
   )+
   `<div class="card">
     <div class="toolbar">
-      <input class="search" id="record-search" placeholder="Search ${cfg.title.toLowerCase()}…">
+      <input class="search" id="record-search" placeholder="${paged?'Name starts with… or admission number':`Search ${cfg.title.toLowerCase()}…`}">
+      ${paged?`<select class="filter-select" id="record-class-filter"><option value="">All Classes</option>${classList.map(([key,label])=>`<option value="${escapeHTML(key)}">${escapeHTML(label)}</option>`).join('')}</select>`:''}
       ${hasGrade?`<select class="filter-select" id="record-grade-filter"><option value="">All Grades</option>${uniqueGrades.map(g=>`<option>${escapeHTML(g)}</option>`).join('')}</select>`:''}
       ${hasAmount?`<span class="pill info" id="record-total-pill" style="margin-left:auto">Total: 0 ETB</span>`:''}
     </div>
@@ -2245,6 +2263,7 @@ const SAMPLE_ROWS = {
         <tbody id="record-rows"></tbody>
       </table>
     </div>
+    ${paged?'<div class="toolbar"><button class="btn secondary" id="load-more" hidden>Load more</button></div>':''}
   </div>`;
 
   const openRecordModal = (existing=null) => {
@@ -2327,14 +2346,14 @@ const SAMPLE_ROWS = {
   };
 
   const draw=()=>{
-    const q=$('#record-search').value.toLowerCase();
+    const q=paged ? '' : $('#record-search').value.toLowerCase(); // students are searched on the server
     const gFilter = hasGrade ? $('#record-grade-filter').value : '';
     const fields=cfg.fields.map(f=>f[0]);
 
     const filtered = rows.filter(r=>{
       const matchesQ = fields.some(k=>String(r[k]??'').toLowerCase().includes(q));
       const matchesG = !gFilter || r.grade === gFilter;
-      return matchesQ && matchesG;
+      return (paged || matchesQ) && matchesG;
     });
 
     if(hasAmount){
@@ -2397,7 +2416,12 @@ const SAMPLE_ROWS = {
     }
   };
 
-  $('#record-search').oninput=draw;
+  let timer;
+  $('#record-search').oninput = paged ? ()=>{ clearTimeout(timer); timer=setTimeout(loadStudents,300); } : draw;
+  if(paged){
+    $('#record-class-filter').onchange = ()=>loadStudents();
+    $('#load-more').onclick = ()=>loadStudents(true);
+  }
   if(hasGrade) $('#record-grade-filter').onchange=draw;
   if(writable){
     $('#add-record').onclick=()=>openRecordModal(null);
@@ -2407,6 +2431,7 @@ const SAMPLE_ROWS = {
       fieldDefs: cfg.fields.map(([key,label,type,required])=>({key,label,type,required})),
       sampleRow: SAMPLE_ROWS[page] || {},
       onImported: async () => {
+        if(paged) return loadStudents();
         const refreshed = await getSchoolCollection(id,cfg.collection,500);
         rows.length = 0;
         rows.push(...refreshed);
@@ -2414,7 +2439,7 @@ const SAMPLE_ROWS = {
       }
     });
   }
-  draw();
+  if(paged) await loadStudents(); else draw();
 }
 
 watchSession((s,error)=>{
