@@ -1,6 +1,6 @@
 import {auth,functions} from './firebase.js';
 import {can} from './permissions.js';
-import {classKey} from './links.js';
+import {classKey,yearKey} from './links.js';
 import {uploadPhoto,removePhoto,isNewPhoto} from './photos.js';
 import {login,logout,sendReset,watchSession} from './auth.js';
 import {
@@ -8,7 +8,7 @@ import {
   DEFAULT_FEE_PACKAGES,
   getSchools,getSchool,updateSchoolProfile,updateSchoolSettings,setSchoolActive,
   getSchoolCollection,addSchoolRecord,updateSchoolRecord,deleteSchoolRecord,
-  addSchoolRecordsBatch,getSchoolCounts,getSchoolUsers,setClassScope
+  addSchoolRecordsBatch,getSchoolCounts,getSchoolUsers,setClassScope,getWhere
 } from './data.js';
 import {httpsCallable} from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js';
 import {$,toast,escapeHTML,modal} from './ui.js';
@@ -1261,13 +1261,33 @@ async function attendancePage(root){
 /* =========================================================
    RESULTS, RANKINGS (SECTION/GRADE/SCHOOL) & ANNUAL REPORT CARD
    ========================================================= */
+let resultsClass = '';
+
+// The classes this user can open, as [classId, label] pairs.
+async function classOptions(){
+  const classes = await getSchoolCollection(session.profile.schoolId,'classes',200);
+  const map = new Map(classes.map(c=>[classKey(c.name,c.section),`${c.name} ${c.section||''}`]).filter(([key])=>key));
+  if(session.profile.role==='teacher'){
+    for(const key of [...map.keys()]) if(!(session.profile.classIds||[]).includes(key)) map.delete(key);
+  }
+  return [...map].sort((a,b)=>a[1].localeCompare(b[1],undefined,{numeric:true}));
+}
+
 async function resultsPage(root){
   const id = session.profile.schoolId;
-  const [results, students, subjects, exams] = await Promise.all([
-    getSchoolCollection(id,'results',1000),
-    getSchoolCollection(id,'students',500),
+  const yearId = yearKey(schoolCache?.academicYear);
+  const options = await classOptions();
+  if(!options.length){
+    root.innerHTML = welcome('Results, Rankings & Report Cards', session.profile.role==='teacher' ? 'No classes are assigned to you yet.' : 'Add classes on the Classes & Sections page first.');
+    return;
+  }
+  if(!options.some(([key])=>key===resultsClass)) resultsClass = options[0][0];
+  const [results, students, subjects, exams, summaries] = await Promise.all([
+    getWhere(id,'results',{classId:resultsClass, yearId}),
+    getWhere(id,'students',{classId:resultsClass}),
     getSchoolCollection(id,'subjects',200),
-    getSchoolCollection(id,'exams',200)
+    getSchoolCollection(id,'exams',200),
+    getWhere(id,'summaries',{classId:resultsClass, yearId})
   ]);
 
   const writable = canWrite('results');
@@ -1283,10 +1303,26 @@ async function resultsPage(root){
     writable ? `<div class="actions"><button class="btn secondary" id="import-results-btn">📥 Import Excel / CSV</button><button class="btn" id="add-result-btn">＋ Add Result</button></div>` : ''
   ) +
   `<div class="toolbar">
+    <select class="filter-select" id="results-class">${options.map(([key,label])=>`<option value="${escapeHTML(key)}" ${key===resultsClass?'selected':''}>${escapeHTML(label)}</option>`).join('')}</select>
+    ${canWrite('settings')?'<button class="btn secondary small" id="calc-rankings">↻ Calculate rankings</button>':''}
+    <span class="muted" style="font-size:11px">Ranks are as of the last calculation.</span>
+  </div>
+  <div class="toolbar">
     <button class="btn dark small" data-rtab="standings">🏆 Student Rankings & Report Cards</button>
     <button class="btn secondary small" data-rtab="entries">📋 Subject Score Entries (${results.length})</button>
   </div>
   <div id="results-view-root"></div>`;
+
+  $('#results-class').onchange = e=>{ resultsClass = e.target.value; renderPage(); };
+  if($('#calc-rankings')) $('#calc-rankings').onclick = async e=>{
+    const button = e.currentTarget;
+    button.disabled = true;
+    try{
+      const res = await httpsCallable(functions,'calculateRankings')();
+      toast(`Rankings calculated for ${res.data?.students ?? 0} students`);
+      renderPage();
+    }catch(err){ button.disabled = false; toast(err.message); }
+  };
 
   let subTab = 'standings';
 
@@ -1299,14 +1335,6 @@ async function resultsPage(root){
           <option value="ALL">Annual (Both Semesters)</option>
           <option value="Semester 1">Semester 1 Only</option>
           <option value="Semester 2">Semester 2 Only</option>
-        </select>
-        <select class="filter-select" id="rank-grade">
-          <option value="">All Grades</option>
-          ${grades.map(g=>`<option>${escapeHTML(g)}</option>`).join('')}
-        </select>
-        <select class="filter-select" id="rank-section">
-          <option value="">All Sections</option>
-          ${sections.map(s=>`<option>${escapeHTML(s)}</option>`).join('')}
         </select>
       </div>
       <div class="table-wrap">
@@ -1333,17 +1361,13 @@ async function resultsPage(root){
     const drawRanks = () => {
       const q = $('#rank-search').value.toLowerCase();
       const sem = $('#rank-semester').value;
-      const gFilter = $('#rank-grade').value;
-      const sFilter = $('#rank-section').value;
-
-      const rankingMap = computeStudentRankings(students, results, sem);
-      const list = [...rankingMap.values()]
+      const term = sem==='ALL' ? 'ALL' : sem==='Semester 1' ? 'S1' : 'S2';
+      const list = summaries.filter(s=>s[term]).map(s=>({key:s.admissionNo, student:s, avgPct:s[term].avg, subjectCount:s[term].subjects,
+          sectionRank:s[term].sectionRank, gradeRank:s[term].gradeRank, schoolRank:s[term].schoolRank}))
         .filter(item=>{
           const st = item.student;
           const matchQ = `${st.fullName||''} ${st.admissionNo||''}`.toLowerCase().includes(q);
-          const matchG = !gFilter || st.grade === gFilter;
-          const matchS = !sFilter || st.section === sFilter;
-          return matchQ && matchG && matchS;
+          return matchQ;
         })
         .sort((a,b)=>(a.sectionRank.rank||9999)-(b.sectionRank.rank||9999) || b.avgPct - a.avgPct);
 
@@ -1362,7 +1386,7 @@ async function resultsPage(root){
           <td><span class="rank-badge">#${item.schoolRank.rank} / ${item.schoolRank.total}</span></td>
           <td><button class="btn small" data-print-card="${escapeHTML(item.key)}">🖨 Report Card</button></td>
         </tr>`;
-      }).join('') || `<tr><td colspan="10" class="empty">No student rankings available yet. Add subject results first.</td></tr>`;
+      }).join('') || `<tr><td colspan="10" class="empty">No rankings for this class yet. Add results, then the School Admin selects Calculate rankings.</td></tr>`;
 
       view.querySelectorAll('[data-print-card]').forEach(btn=>{
         btn.onclick = () => openStudentReportCard(btn.dataset.printCard, students, results);
@@ -1371,8 +1395,6 @@ async function resultsPage(root){
 
     $('#rank-search').oninput = drawRanks;
     $('#rank-semester').onchange = drawRanks;
-    $('#rank-grade').onchange = drawRanks;
-    $('#rank-section').onchange = drawRanks;
     drawRanks();
   };
 
@@ -1655,13 +1677,19 @@ async function resultsPage(root){
    ========================================================= */
 async function openStudentReportCard(studentKey, students, results){
   const id = session.profile.schoolId;
-  const attendance = await getSchoolCollection(id,'attendance',1000).catch(()=>[]);
+  const target = students.find(s=>String(s.admissionNo||s.id).trim()===studentKey);
+  const yearId = yearKey(schoolCache?.academicYear);
+  const classId = classKey(target?.grade, target?.section);
+  const [attendance, [summary]] = target ? await Promise.all([
+    getWhere(id,'attendance',{classId}).catch(()=>[]),
+    getWhere(id,'summaries',{studentId:target.id, classId, yearId}).catch(()=>[])
+  ]) : [[], []];
   const annualRanks = computeStudentRankings(students, results, 'ALL');
-  const sem1Ranks = computeStudentRankings(students, results, 'Semester 1');
-  const sem2Ranks = computeStudentRankings(students, results, 'Semester 2');
 
   const record = annualRanks.get(studentKey);
   if(!record) return toast('No results found for this student.');
+  const noRank = {rank:'—',total:0};
+  for(const k of ['sectionRank','gradeRank','schoolRank']) record[k] = summary?.ALL?.[k] || noRank;
 
   const st = record.student;
   const school = schoolCache || {};
@@ -1700,8 +1728,8 @@ async function openStudentReportCard(studentKey, students, results){
   const overallGrade = computeGrade(avgAnnual);
   const promoted = avgAnnual >= passMark;
 
-  const s1Sec = sem1Ranks.get(studentKey)?.sectionRank;
-  const s2Sec = sem2Ranks.get(studentKey)?.sectionRank;
+  const s1Sec = summary?.S1?.sectionRank;
+  const s2Sec = summary?.S2?.sectionRank;
 
   const stuAtt = attendance.filter(a=>
     (a.personId && a.personId === st.admissionNo) ||
@@ -2173,7 +2201,7 @@ async function recordsPage(root,page){
   let [rows, allStudents, allResults] = await Promise.all([
     getSchoolCollection(id,cfg.collection,500),
     page==='students' ? Promise.resolve([]) : Promise.resolve([]),
-    page==='students' ? loadIfAllowed(id,'results',1000) : Promise.resolve([])
+    Promise.resolve([])
   ]);
   if(page==='students') allStudents = rows;
 
@@ -2332,11 +2360,14 @@ const SAMPLE_ROWS = {
 
     if(page==='students'){
       root.querySelectorAll('[data-card-stu]').forEach(btn=>{
-        btn.onclick = () => {
+        btn.onclick = async () => {
           const st = rows.find(x=>x.id===btn.dataset.cardStu);
           if(!st) return;
           const key = (st.admissionNo || st.id).trim();
-          openStudentReportCard(key, rows, allResults);
+          try{
+            const own = await getWhere(id,'results',{studentId:st.id, classId:classKey(st.grade,st.section), yearId:yearKey(schoolCache?.academicYear)});
+            openStudentReportCard(key, [st], own);
+          }catch(e){ toast(e.message); }
         };
       });
     }

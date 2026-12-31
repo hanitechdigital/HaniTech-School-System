@@ -67,3 +67,21 @@ exports.setTeacherClasses=onCall({region:'us-central1',cors:true},async request=
   await ref.update({classIds:[...new Set(d.classIds)],updatedAt:FieldValue.serverTimestamp()});
   return {uid:d.uid};
 });
+const {summarize,yearKey}=require('./rankings');
+exports.calculateRankings=onCall({region:'us-central1',cors:true,timeoutSeconds:300,memory:'512MiB'},async request=>{
+  const admin=await requireSchoolAdmin(request);
+  const root=`schoolData/${admin.schoolId}`;
+  const yearId=yearKey((await db.doc(`schools/${admin.schoolId}`).get()).data().academicYear);
+  const [students,results,old]=await Promise.all([
+    db.collection(`${root}/students`).get(),
+    db.collection(`${root}/results`).where('yearId','==',yearId).get(),
+    db.collection(`${root}/summaries`).where('yearId','==',yearId).get()
+  ]);
+  const summaries=summarize(students.docs.map(d=>({...d.data(),id:d.id})),results.docs.map(d=>d.data()));
+  const writer=db.bulkWriter(),kept=new Set();
+  for(const s of summaries){const id=`${yearId}_${s.studentId}`;kept.add(id);writer.set(db.doc(`${root}/summaries/${id}`),{...s,yearId,calculatedAt:FieldValue.serverTimestamp()});}
+  // Students who no longer have results must not keep an old rank.
+  for(const d of old.docs)if(!kept.has(d.id))writer.delete(d.ref);
+  await writer.close();
+  return {students:summaries.length};
+});

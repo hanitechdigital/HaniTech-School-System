@@ -42,10 +42,10 @@ service cloud.firestore {
       return inMyClasses(data) && recordId == data.date + '_' + data.classId;
     }
     function classScoped(name) {
-      return name in ['students', 'attendance', 'results'];
+      return name in ['students', 'attendance', 'results', 'summaries'];
     }
     function canRead(role, name) {
-      return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects', 'teachers', 'attendance', 'exams', 'results'])
+      return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects', 'teachers', 'attendance', 'exams', 'results', 'summaries'])
         || (role == 'finance' && name in ['students', 'payments', 'expenses', 'payroll'])
         || (role == 'teacher' && name in ['classes', 'subjects', 'exams']);
     }

@@ -239,3 +239,10 @@ export async function getSchoolUsers(schoolId){
   const s = await getDocs(query(collection(db,'users'),where('schoolId','==',schoolId),limit(500)));
   return s.docs.map(d=>({id:d.id,...d.data()}));
 }
+
+// Records matching every given field, e.g. one class or one student.
+export async function getWhere(schoolId,name,filters){
+  const conditions = Object.entries(filters).map(([field,value])=>where(field,'==',value));
+  const s = await getDocs(query(col(schoolId,name),...conditions));
+  return s.docs.flatMap(d=>name==='attendance' ? attendanceRows(d.id,d.data()) : [{id:d.id,...d.data()}]);
+}
