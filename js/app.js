@@ -8,7 +8,7 @@ import {
   DEFAULT_FEE_PACKAGES,
   getSchools,getSchool,updateSchoolProfile,updateSchoolSettings,setSchoolActive,
   getSchoolCollection,addSchoolRecord,updateSchoolRecord,deleteSchoolRecord,
-  addSchoolRecordsBatch,getSchoolCounts,getSchoolUsers,setClassScope,getWhere,getStudentsPage,searchStudents
+  addSchoolRecordsBatch,getSchoolCounts,getSchoolUsers,setClassScope,getWhere,getStudentsPage,searchStudents,getBetween,getTotals,getTopSummaries,findStudentByAdmission
 } from './data.js';
 import {httpsCallable} from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js';
 import {$,toast,escapeHTML,modal} from './ui.js';
@@ -90,6 +90,18 @@ function computeGrade(pct){
   }
   const last = scale[scale.length-1];
   return last ? {grade:last.grade,remark:last.remark||''} : {grade:'—',remark:''};
+}
+
+const monthStartISO = () => todayISO().slice(0,8)+'01';
+
+// Dates are compared as text, so imports must be stored as YYYY-MM-DD. Empty means today.
+function toISODate(value){
+  const text = String(value||'').trim();
+  if(!text) return todayISO();
+  if(/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  const d = new Date(text);
+  if(Number.isNaN(d.getTime())) return '';
+  return new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,10);
 }
 
 function todayISO(){
@@ -870,9 +882,9 @@ async function schoolDashboard(root){
   if(!id) throw new Error('Your account is not assigned to a school. Contact HaniTech.');
   const [c, attendance, payments, expenses] = await Promise.all([
     getSchoolCounts(id,['students','teachers','classes'].filter(canRead)),
-    loadIfAllowed(id,'attendance',500),
-    loadIfAllowed(id,'payments',500),
-    loadIfAllowed(id,'expenses',500)
+    canRead('attendance') ? getBetween(id,'attendance',todayISO(),todayISO()) : Promise.resolve([]),
+    canRead('payments') ? getTotals(id,'payments') : Promise.resolve({total:0}),
+    canRead('expenses') ? getTotals(id,'expenses') : Promise.resolve({total:0})
   ]);
 
   const today = todayISO();
@@ -880,8 +892,7 @@ async function schoolDashboard(root){
   const presentCount = todayAtt.filter(a=>a.status === 'Present').length;
   const attDisplay = todayAtt.length ? `${presentCount}/${todayAtt.length} (${Math.round((presentCount/todayAtt.length)*100)}%)` : '0 logged';
 
-  const totalFees = payments.reduce((sum,p)=>sum + Number(p.amount||0), 0);
-  const totalExp = expenses.reduce((sum,e)=>sum + Number(e.amount||0), 0);
+  const totalFees = payments.total, totalExp = expenses.total;
 
   root.innerHTML=welcome(`Welcome, ${escapeHTML(session.profile.name||'School Admin')}!`,`Overview of ${escapeHTML(schoolCache?.name||'your school workspace')}.`)+
   `<div class="grid stats">
@@ -1073,17 +1084,17 @@ async function schoolSettingsPage(root){
 /* =========================================================
    ATTENDANCE PAGE (SINGLE + BULK CLASS ATTENDANCE)
    ========================================================= */
+let attendanceDay = '';
+
 async function attendancePage(root){
   const id = session.profile.schoolId;
-  const [rows, students] = await Promise.all([
-    getSchoolCollection(id,'attendance',500),
-    getSchoolCollection(id,'students',500)
+  const day = attendanceDay || todayISO();
+  const [rows, classList] = await Promise.all([
+    getBetween(id,'attendance',day,day),
+    classOptions()
   ]);
   const writable = canWrite('attendance');
   const deletable = canDelete('attendance');
-
-  const grades = [...new Set(students.map(s=>s.grade).filter(Boolean))].sort();
-  const sections = [...new Set(students.map(s=>s.section).filter(Boolean))].sort();
 
   root.innerHTML = welcome('Attendance','Track daily student & staff attendance or mark an entire class at once.',
     writable ? `<div class="actions"><button class="btn secondary" id="bulk-att-btn">✓ Bulk Class Attendance</button><button class="btn" id="add-att-btn">＋ Single Record</button></div>` : ''
@@ -1091,7 +1102,7 @@ async function attendancePage(root){
   `<div class="card">
     <div class="toolbar">
       <input class="search" id="att-search" placeholder="Search name or ID…">
-      <input class="filter-select" id="att-date-filter" type="date" value="">
+      <input class="filter-select" id="att-date-filter" type="date" value="${day}">
       <select class="filter-select" id="att-status-filter">
         <option value="">All Statuses</option>
         <option>Present</option><option>Absent</option><option>Late</option><option>Excused</option>
@@ -1149,13 +1160,11 @@ async function attendancePage(root){
   };
 
   $('#att-search').oninput = draw;
-  $('#att-date-filter').onchange = draw;
+  $('#att-date-filter').onchange = e=>{ attendanceDay = e.target.value; renderPage(); };
   $('#att-status-filter').onchange = draw;
   $('#att-clear-filters').onclick = () => {
-    $('#att-search').value = '';
-    $('#att-date-filter').value = '';
-    $('#att-status-filter').value = '';
-    draw();
+    attendanceDay = '';
+    renderPage();
   };
 
   if(writable){
@@ -1177,7 +1186,7 @@ async function attendancePage(root){
         const data = Object.fromEntries(new FormData(f));
         try{
           const ref = await addSchoolRecord(id,'attendance',data);
-          rows.unshift({id:ref.id,...data});
+          if(data.date===day) rows.unshift({id:ref.id,...data});
           m.close();
           draw();
           toast('Attendance saved');
@@ -1186,22 +1195,29 @@ async function attendancePage(root){
     };
 
     $('#bulk-att-btn').onclick = () => {
-      if(!students.length) return toast('Add students first before taking bulk class attendance.');
+      if(!classList.length) return toast('No classes are available. Add or assign classes first.');
+      let students = [];
       const m = modal('Bulk Class Attendance', `
         <div class="form-row">
           <div class="field"><label>Date *</label><input id="bulk-date" type="date" value="${todayISO()}" required></div>
-          <div class="field"><label>Grade</label><select id="bulk-grade"><option value="">All Grades</option>${grades.map(g=>`<option>${escapeHTML(g)}</option>`).join('')}</select></div>
+          <div class="field"><label>Class</label><select id="bulk-class">${classList.map(([key,label])=>`<option value="${escapeHTML(key)}">${escapeHTML(label)}</option>`).join('')}</select></div>
         </div>
-        <div class="field"><label>Section</label><select id="bulk-section"><option value="">All Sections</option>${sections.map(s=>`<option>${escapeHTML(s)}</option>`).join('')}</select></div>
         <div class="table-wrap" style="max-height:320px;border:1px solid var(--line);border-radius:10px">
           <table><thead><tr><th>Student</th><th>Admission</th><th>Grade/Sec</th><th>Status</th></tr></thead><tbody id="bulk-student-list"></tbody></table>
         </div>
       `, {wide:true, saveLabel:'Save Class Attendance'});
 
-      const renderList = () => {
-        const g = $('#bulk-grade', m.root).value;
-        const sec = $('#bulk-section', m.root).value;
-        const matched = students.filter(s=>(!g || s.grade===g) && (!sec || s.section===sec));
+      const renderList = async () => {
+        const classId = $('#bulk-class', m.root).value;
+        m.save.disabled = true;
+        const [list, taken] = await Promise.all([
+          getWhere(id,'students',{classId}),
+          getWhere(id,'attendance',{classId, date:$('#bulk-date', m.root).value})
+        ]);
+        if(classId !== $('#bulk-class', m.root).value) return;
+        students = list.sort((a,b)=>String(a.fullName).localeCompare(String(b.fullName)));
+        const matched = students;
+        m.save.disabled = false;
         $('#bulk-student-list', m.root).innerHTML = matched.map(s=>`<tr>
           <td><b>${escapeHTML(s.fullName)}</b></td>
           <td>${escapeHTML(s.admissionNo||'—')}</td>
@@ -1214,12 +1230,18 @@ async function attendancePage(root){
               <option value="Excused">Excused</option>
             </select>
           </td>
-        </tr>`).join('') || '<tr><td colspan="4" class="empty">No students in selected grade/section.</td></tr>';
+        </tr>`).join('') || '<tr><td colspan="4" class="empty">No students in this class.</td></tr>';
+        // Keep what was already saved for this day, so retaking it does not reset anyone to Present.
+        for(const t of taken){
+          const select = m.root.querySelector(`[data-stu-id="${t.studentId}"]`);
+          if(select) select.value = t.status;
+        }
       };
 
-      $('#bulk-grade', m.root).onchange = renderList;
-      $('#bulk-section', m.root).onchange = renderList;
-      renderList();
+      const reload = () => renderList().catch(e=>toast(e.message));
+      $('#bulk-class', m.root).onchange = reload;
+      $('#bulk-date', m.root).onchange = reload;
+      reload();
 
       m.save.onclick = async () => {
         const date = $('#bulk-date', m.root).value;
@@ -1241,7 +1263,7 @@ async function attendancePage(root){
             };
           });
           await addSchoolRecordsBatch(id,'attendance',batchItems);
-          const refreshed = await getSchoolCollection(id,'attendance',500);
+          const refreshed = await getBetween(id,'attendance',day,day);
           rows.length = 0;
           rows.push(...refreshed);
           m.close();
@@ -1661,7 +1683,7 @@ async function resultsPage(root){
         };
       },
       onImported: async () => {
-        const refreshed = await getSchoolCollection(id,'results',1000);
+        const refreshed = await getWhere(id,'results',{classId:resultsClass, yearId});
         results.length = 0;
         results.push(...refreshed);
         if(subTab === 'standings') renderStandings();
@@ -1856,18 +1878,18 @@ async function openStudentReportCard(studentKey, students, results){
 /* =========================================================
    SCHOOL REPORTS PAGE
    ========================================================= */
+let paymentRange = {from:'', to:''};
+
 async function paymentsPage(root){
   const id = session.profile.schoolId;
   const role = session.profile.role;
-  const [payments, students] = await Promise.all([
-    getSchoolCollection(id,'payments',1000),
-    getSchoolCollection(id,'students',500)
-  ]);
+  const from = paymentRange.from || monthStartISO(), to = paymentRange.to || todayISO();
+  const payments = await getBetween(id,'payments',from,to);
   const writable = canWrite('payments');
   const deletable = canDelete('payments');
   const editable = canEdit('payments');
   const packages = getFeePackages();
-  const grades = [...new Set([...students.map(s=>s.grade), ...payments.map(p=>p.grade)].filter(Boolean))].sort();
+  const grades = [...new Set(payments.map(p=>p.grade).filter(Boolean))].sort();
   const feeTypes = [...new Set([...packages.map(p=>p.name), 'Tuition Fee','Registration Fee','School Transport','School Uniform','Lab & Activities'])];
   const isStudentOrParent = role === 'student' || role === 'parent';
   const myName = (session.profile?.name || '').toLowerCase();
@@ -1881,6 +1903,8 @@ async function paymentsPage(root){
   ) + `<div class="grid stats" id="pay-stats-grid"></div>
   <div class="card">
     <div class="toolbar">
+      <input class="filter-select" id="pay-from" type="date" value="${from}" title="From date">
+      <input class="filter-select" id="pay-to" type="date" value="${to}" title="To date">
       <input class="search" id="pay-search" placeholder="Search student, admission no, package or reference...">
       <select class="filter-select" id="pay-pkg-filter"><option value="">All Fee Packages</option>${feeTypes.map(t=>`<option>${escapeHTML(t)}</option>`).join('')}</select>
       <select class="filter-select" id="pay-method-filter"><option value="">All Methods</option><option>Cash</option><option>Bank</option><option>Telebirr</option><option>CBE Birr</option><option>Other</option></select>
@@ -1926,7 +1950,7 @@ async function paymentsPage(root){
     const currentPkg = existing?.feeType || existing?.packageName || (packages[0]?.name || 'Tuition Fee');
     const currentPkgAmt = existing?.packageAmount ?? existing?.expectedAmount ?? (packages.find(x=>x.name===currentPkg)?.amount ?? existing?.amount ?? 0);
     const m = modal(isEdit ? 'Edit Fee Payment' : 'Record Student Fee Payment', `<form id="payment-form">
-      ${students.length && !isEdit ? `<div class="field"><label>Select Student</label><select id="pay-pick-student"><option value="">-- Choose registered student or enter below --</option>${students.map(s=>`<option value="${s.id}">${escapeHTML(s.fullName)} (${escapeHTML(s.admissionNo||'No ID')} - ${escapeHTML(s.grade||'')} ${escapeHTML(s.section||'')})</option>`).join('')}</select></div>` : ''}
+      ${!isEdit?'<div class="hint" id="pay-student-hint">Type the admission number to fill in the student.</div>':''}
       <div class="form-row"><div class="field"><label>Student Name *</label><input name="studentName" id="pf-name" required value="${escapeHTML(existing?.studentName||'')}"></div><div class="field"><label>Admission Number *</label><input name="admissionNo" id="pf-adm" required value="${escapeHTML(existing?.admissionNo||'')}"></div></div>
       <div class="form-row"><div class="field"><label>Grade / Section</label><input name="grade" id="pf-grade" value="${escapeHTML(existing?.grade||'')}"></div><div class="field"><label>Billing Period / Month / Semester</label><input name="period" value="${escapeHTML(existing?.period||'')}"></div></div>
       <div class="form-row"><div class="field"><label>Fee Package / Type *</label><select name="feeType" id="pf-pkg">${packages.map(p=>`<option value="${escapeHTML(p.name)}" data-amt="${Number(p.amount||0)}" ${currentPkg===p.name?'selected':''}>${escapeHTML(p.name)} (${Number(p.amount||0).toLocaleString()} ETB - ${escapeHTML(p.billingCycle)})</option>`).join('')}${!packages.some(p=>p.name===currentPkg)?`<option value="${escapeHTML(currentPkg)}" data-amt="${Number(currentPkgAmt||0)}" selected>${escapeHTML(currentPkg)}</option>`:''}</select></div><div class="field"><label>Package Fee Amount (ETB)</label><input name="packageAmount" id="pf-pkg-amt" type="number" min="0" step="0.01" value="${Number(currentPkgAmt||0)}"></div></div>
@@ -1934,8 +1958,15 @@ async function paymentsPage(root){
       <div class="form-row"><div class="field"><label>Payment Method *</label><select name="method">${['Cash','Bank','Telebirr','CBE Birr','Other'].map(mt=>`<option ${(existing?.method||'Telebirr')===mt?'selected':''}>${mt}</option>`).join('')}</select></div><div class="field"><label>Payment Status</label><select name="status" id="pf-status">${['Paid','Partial','Pending'].map(st=>`<option ${(existing?.status||'Paid')===st?'selected':''}>${st}</option>`).join('')}</select></div></div>
       <div class="form-row"><div class="field"><label>Payment Date *</label><input name="date" type="date" required value="${existing?.date || todayISO()}"></div><div class="field"><label>Receipt / Transaction Reference</label><input name="reference" value="${escapeHTML(existing?.reference||'')}"></div></div>
     </form>`);
-    const pickStu = $('#pay-pick-student', m.root);
-    if(pickStu) pickStu.onchange = ()=>{ const st=students.find(x=>x.id===pickStu.value); if(!st) return; $('#pf-name',m.root).value=st.fullName||''; $('#pf-adm',m.root).value=st.admissionNo||''; $('#pf-grade',m.root).value=`${st.grade||''}${st.section?' '+st.section:''}`.trim(); };
+    if(!isEdit) $('#pf-adm',m.root).onchange = async e=>{
+      try{
+        const st = await findStudentByAdmission(id,e.target.value);
+        $('#pay-student-hint',m.root).textContent = st ? `Student: ${st.fullName}` : 'No student has this admission number.';
+        if(!st) return;
+        $('#pf-name',m.root).value = st.fullName||'';
+        $('#pf-grade',m.root).value = `${st.grade||''}${st.section?' '+st.section:''}`.trim();
+      }catch(err){ toast(err.message); }
+    };
     const recalcBal = (autoFillPaid=false) => {
       const selOpt = $('#pf-pkg', m.root)?.selectedOptions?.[0];
       if(autoFillPaid && selOpt && selOpt.dataset.amt !== undefined){ const pkgVal=Number(selOpt.dataset.amt||0); $('#pf-pkg-amt',m.root).value=pkgVal; if(!isEdit) $('#pf-paid',m.root).value=pkgVal; }
@@ -1954,13 +1985,14 @@ async function paymentsPage(root){
       const amount = Number(raw.amount || 0), packageAmount = Number(raw.packageAmount || amount), balance = Math.max(0, packageAmount - amount);
       const status = raw.status || (balance > 0 ? (amount > 0 ? 'Partial' : 'Pending') : 'Paid');
       const payload = { studentName:String(raw.studentName||'').trim(), admissionNo:String(raw.admissionNo||'').trim(), grade:String(raw.grade||'').trim(), period:String(raw.period||'').trim(), feeType:String(raw.feeType||'Tuition Fee').trim(), packageAmount, amount, balance, status, method:String(raw.method||'Cash').trim(), date:String(raw.date||todayISO()).trim(), reference:String(raw.reference||'').trim() };
-      try{ if(isEdit){ await updateSchoolRecord(id,'payments',existing.id,payload); Object.assign(existing,payload); toast('Payment updated'); } else { const ref=await addSchoolRecord(id,'payments',payload); payments.unshift({id:ref.id,...payload}); toast('Payment recorded'); } m.close(); drawStatsAndTable(); }catch(e){toast(e.message);}
+      try{ if(isEdit){ await updateSchoolRecord(id,'payments',existing.id,payload); Object.assign(existing,payload); toast('Payment updated'); } else { const ref=await addSchoolRecord(id,'payments',payload); if(payload.date>=from && payload.date<=to) payments.unshift({id:ref.id,...payload}); toast('Payment recorded'); } m.close(); drawStatsAndTable(); }catch(e){toast(e.message);}
     };
   };
   $('#manage-pkg-btn').onclick = () => {
     const m = modal('School Fee Packages and Pricing (ETB)', `<p class="muted" style="font-size:12px;margin-top:0">Configured fee packages for this school. Edit in <b>Settings -> Fee Packages and Pricing</b>.</p><div class="table-wrap"><table><thead><tr><th>Package Name</th><th>Billing Cycle</th><th>Grade</th><th>Amount (ETB)</th></tr></thead><tbody>${packages.map(p=>`<tr><td><b>${escapeHTML(p.name)}</b></td><td>${escapeHTML(p.billingCycle)}</td><td>${escapeHTML(p.grade||'All Grades')}</td><td><b>${formatMoney(p.amount)}</b></td></tr>`).join('')}</tbody></table></div>`, {hideSave:true, extraButtons:canWrite('settings')?`<button class="btn" type="button" id="go-pkg-settings">Configure Packages in Settings</button>`:''});
     if(canWrite('settings')) $('#go-pkg-settings', m.root).onclick = () => { m.close(); navigate('settings'); };
   };
+  $('#pay-from').onchange = $('#pay-to').onchange = ()=>{ paymentRange = {from:$('#pay-from').value, to:$('#pay-to').value}; renderPage(); };
   $('#pay-search').oninput = drawStatsAndTable;
   $('#pay-pkg-filter').onchange = drawStatsAndTable;
   $('#pay-method-filter').onchange = drawStatsAndTable;
@@ -1973,8 +2005,8 @@ async function paymentsPage(root){
       title: 'Fee Payments', collection: 'payments',
       fieldDefs: [{key:'studentName',label:'Student Name',type:'text',required:true},{key:'admissionNo',label:'Admission No',type:'text',required:true},{key:'grade',label:'Grade',type:'text',required:false},{key:'feeType',label:'Fee Package',type:'text',required:false},{key:'period',label:'Period / Month',type:'text',required:false},{key:'packageAmount',label:'Package Fee (ETB)',type:'number',required:false},{key:'amount',label:'Paid Amount (ETB)',type:'number',required:true},{key:'method',label:'Method',type:'text',required:false},{key:'date',label:'Date',type:'text',required:false},{key:'reference',label:'Reference',type:'text',required:false}],
       sampleRow: {studentName:'Selamawit Tadesse', admissionNo:'ADM-2025-01', grade:'Grade 8', feeType:'Tuition Fee', period:'Meskerem', packageAmount:2500, amount:2500, method:'Telebirr', date:todayISO(), reference:'TXN-98765'},
-      transformRow: (row) => { const paid=Number(row.amount||0), pkgAmt=Number(row.packageAmount||paid), bal=Math.max(0,pkgAmt-paid); return {...row, feeType:row.feeType||'Tuition Fee', packageAmount:pkgAmt, amount:paid, balance:bal, status:bal>0?(paid>0?'Partial':'Pending'):'Paid', method:row.method||'Cash', date:row.date||todayISO()}; },
-      onImported: async () => { const refreshed=await getSchoolCollection(id,'payments',1000); payments.length=0; payments.push(...refreshed); drawStatsAndTable(); }
+      transformRow: (row, rowNum, errors) => { const date=toISODate(row.date); if(!date){ errors.push(`Row ${rowNum}: "Date" must look like 2026-12-31.`); return null; } row={...row,date}; const paid=Number(row.amount||0), pkgAmt=Number(row.packageAmount||paid), bal=Math.max(0,pkgAmt-paid); return {...row, feeType:row.feeType||'Tuition Fee', packageAmount:pkgAmt, amount:paid, balance:bal, status:bal>0?(paid>0?'Partial':'Pending'):'Paid', method:row.method||'Cash', date:row.date||todayISO()}; },
+      onImported: async () => { const refreshed=await getBetween(id,'payments',from,to); payments.length=0; payments.push(...refreshed); drawStatsAndTable(); }
     });
   }
   drawStatsAndTable();
@@ -1991,30 +2023,26 @@ function openPaymentReceiptModal(rec){
 
 async function schoolReportsPage(root){
   const id = session.profile.schoolId;
-  const [students, teachers, classes, attendance, results, payments, expenses, payroll] = await Promise.all([
-    getSchoolCollection(id,'students',500),
-    getSchoolCollection(id,'teachers',500),
-    getSchoolCollection(id,'classes',200),
-    getSchoolCollection(id,'attendance',1000),
-    getSchoolCollection(id,'results',1000),
-    getSchoolCollection(id,'payments',500),
-    getSchoolCollection(id,'expenses',500),
-    getSchoolCollection(id,'payroll',500)
+  const yearId = yearKey(schoolCache?.academicYear);
+  const from = monthStartISO(), to = todayISO();
+  const [people, attendance, payments, expenses, payroll, rankings] = await Promise.all([
+    getSchoolCounts(id,['students','teachers']),
+    getBetween(id,'attendance',from,to),
+    getTotals(id,'payments'),
+    getTotals(id,'expenses'),
+    getTotals(id,'payroll',{status:'Paid'}),
+    getTopSummaries(id,yearId,15)
   ]);
 
-  const totalFees = payments.reduce((a,b)=>a+Number(b.amount||0),0);
-  const totalExp = expenses.reduce((a,b)=>a+Number(b.amount||0),0);
-  const totalPay = payroll.filter(p=>p.status==='Paid').reduce((a,b)=>a+Number(b.amount||0),0);
-  const rankings = [...computeStudentRankings(students, results, 'ALL').values()]
-    .sort((a,b)=>a.schoolRank.rank - b.schoolRank.rank);
+  const totalFees = payments.total, totalExp = expenses.total, totalPay = payroll.total;
 
   root.innerHTML = welcome('School Reports','Academic, attendance, and financial summary reports.',
     `<div class="actions"><button class="btn secondary" id="export-school-csv">⬇ Export Top Students CSV</button><button class="btn" onclick="window.print()">🖨 Print Report</button></div>`
   ) +
   `<div id="print-area">
     <div class="grid stats">
-      ${stat('♙',students.length,'Total Students')}
-      ${stat('♟',teachers.length,'Total Teachers')}
+      ${stat('♙',people.students,'Total Students')}
+      ${stat('♟',people.teachers,'Total Teachers')}
       ${stat('💰',formatMoney(totalFees),'Fees Collected')}
       ${stat('📊',formatMoney(totalFees - totalExp - totalPay),'Net Cash Position')}
     </div>
@@ -2022,14 +2050,14 @@ async function schoolReportsPage(root){
       <div class="card">
         <div class="card-head"><h3>Financial Summary</h3></div>
         <div class="table-wrap"><table><thead><tr><th>Category</th><th>Records</th><th>Total Amount</th></tr></thead><tbody>
-          <tr><td><b>Student Fee Payments</b></td><td>${payments.length}</td><td style="color:var(--green)"><b>+${formatMoney(totalFees)}</b></td></tr>
-          <tr><td><b>School Expenses</b></td><td>${expenses.length}</td><td style="color:var(--red)">-${formatMoney(totalExp)}</td></tr>
-          <tr><td><b>Staff Payroll (Paid)</b></td><td>${payroll.filter(p=>p.status==='Paid').length}</td><td style="color:var(--red)">-${formatMoney(totalPay)}</td></tr>
+          <tr><td><b>Student Fee Payments</b></td><td>${payments.records}</td><td style="color:var(--green)"><b>+${formatMoney(totalFees)}</b></td></tr>
+          <tr><td><b>School Expenses</b></td><td>${expenses.records}</td><td style="color:var(--red)">-${formatMoney(totalExp)}</td></tr>
+          <tr><td><b>Staff Payroll (Paid)</b></td><td>${payroll.records}</td><td style="color:var(--red)">-${formatMoney(totalPay)}</td></tr>
           <tr><td><b>Net Balance</b></td><td>—</td><td><b>${formatMoney(totalFees - totalExp - totalPay)}</b></td></tr>
         </tbody></table></div>
       </div>
       <div class="card">
-        <div class="card-head"><h3>Attendance Breakdown</h3></div>
+        <div class="card-head"><h3>Attendance Breakdown (this month)</h3></div>
         <div class="table-wrap"><table><thead><tr><th>Status</th><th>Count</th><th>Percentage</th></tr></thead><tbody>
           ${['Present','Absent','Late','Excused'].map(st=>{
             const cnt = attendance.filter(a=>a.status===st).length;
@@ -2042,18 +2070,18 @@ async function schoolReportsPage(root){
     <div class="card" style="margin-top:16px">
       <div class="card-head"><h3>Top Performing Students (School-Wide Ranking)</h3></div>
       <div class="table-wrap"><table><thead><tr><th>School Rank</th><th>Student</th><th>Grade & Section</th><th>Section Rank</th><th>Grade Rank</th><th>Annual Avg</th><th>Grade</th></tr></thead><tbody>
-        ${rankings.slice(0,15).map(r=>{
-          const g = computeGrade(r.avgPct);
+        ${rankings.map(r=>{
+          const g = computeGrade(r.ALL.avg);
           return `<tr>
-            <td><span class="rank-badge">#${r.schoolRank.rank} / ${r.schoolRank.total}</span></td>
-            <td><b>${escapeHTML(r.student.fullName)}</b></td>
-            <td>${escapeHTML(r.student.grade||'—')} ${escapeHTML(r.student.section||'')}</td>
-            <td>#${r.sectionRank.rank} / ${r.sectionRank.total}</td>
-            <td>#${r.gradeRank.rank} / ${r.gradeRank.total}</td>
-            <td><b>${r.avgPct.toFixed(1)}%</b></td>
+            <td><span class="rank-badge">#${r.ALL.schoolRank.rank} / ${r.ALL.schoolRank.total}</span></td>
+            <td><b>${escapeHTML(r.fullName)}</b></td>
+            <td>${escapeHTML(r.grade||'—')} ${escapeHTML(r.section||'')}</td>
+            <td>#${r.ALL.sectionRank.rank} / ${r.ALL.sectionRank.total}</td>
+            <td>#${r.ALL.gradeRank.rank} / ${r.ALL.gradeRank.total}</td>
+            <td><b>${r.ALL.avg.toFixed(1)}%</b></td>
             <td><span class="grade-badge">${escapeHTML(g.grade)}</span></td>
           </tr>`;
-        }).join('')||'<tr><td colspan="7" class="empty">No results recorded yet.</td></tr>'}
+        }).join('')||'<tr><td colspan="7" class="empty">No rankings yet. Use Calculate rankings on the Results page.</td></tr>'}
       </tbody></table></div>
     </div>
   </div>`;
@@ -2061,16 +2089,16 @@ async function schoolReportsPage(root){
   $('#export-school-csv').onclick = () => {
     const lines = ['School Rank,Grade Rank,Section Rank,Student Name,Admission No,Grade,Section,Annual Average,Letter Grade'];
     rankings.forEach(r=>{
-      const g = computeGrade(r.avgPct);
+      const g = computeGrade(r.ALL.avg);
       lines.push([
-        `${r.schoolRank.rank}/${r.schoolRank.total}`,
-        `${r.gradeRank.rank}/${r.gradeRank.total}`,
-        `${r.sectionRank.rank}/${r.sectionRank.total}`,
-        r.student.fullName,
-        r.student.admissionNo,
-        r.student.grade,
-        r.student.section,
-        r.avgPct.toFixed(1)+'%',
+        `${r.ALL.schoolRank.rank}/${r.ALL.schoolRank.total}`,
+        `${r.ALL.gradeRank.rank}/${r.ALL.gradeRank.total}`,
+        `${r.ALL.sectionRank.rank}/${r.ALL.sectionRank.total}`,
+        r.fullName,
+        r.admissionNo,
+        r.grade,
+        r.section,
+        r.ALL.avg.toFixed(1)+'%',
         g.grade
       ].map(v=>`"${String(v||'').replace(/"/g,'""')}"`).join(','));
     });
@@ -2199,7 +2227,7 @@ async function recordsPage(root,page){
   const editable = canEdit(cfg.collection);
 
   let [rows, allStudents, allResults] = await Promise.all([
-    page==='students' ? Promise.resolve([]) : getSchoolCollection(id,cfg.collection,500),
+    page==='students' ? Promise.resolve([]) : getSchoolCollection(id,cfg.collection,0),
     Promise.resolve([]),
     Promise.resolve([])
   ]);
@@ -2432,7 +2460,7 @@ const SAMPLE_ROWS = {
       sampleRow: SAMPLE_ROWS[page] || {},
       onImported: async () => {
         if(paged) return loadStudents();
-        const refreshed = await getSchoolCollection(id,cfg.collection,500);
+        const refreshed = await getSchoolCollection(id,cfg.collection,0);
         rows.length = 0;
         rows.push(...refreshed);
         draw();

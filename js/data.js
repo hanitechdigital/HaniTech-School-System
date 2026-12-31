@@ -1,7 +1,7 @@
 import {db} from './firebase.js';
 import {DEFAULT_ACADEMIC_YEAR,NEEDS_STUDENT,MAY_HAVE_STUDENT,yearKey,classKey,admissionOf,linkFields,sheetId,attendanceRows} from './links.js';
 import {
-  collection,doc,getDoc,getDocs,query,where,orderBy,limit,addDoc,updateDoc,deleteDoc,serverTimestamp,writeBatch,deleteField,startAfter,startAt,endAt,getCountFromServer
+  collection,doc,getDoc,getDocs,query,where,orderBy,limit,addDoc,updateDoc,deleteDoc,serverTimestamp,writeBatch,deleteField,startAfter,startAt,endAt,getCountFromServer,getAggregateFromServer,sum,count
 } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
 
 export const DEFAULT_GRADING_SCALE = [
@@ -79,7 +79,7 @@ export async function getSchoolCollection(schoolId,name,max=500){
   const newest = name==='attendance' ? [orderBy('date','desc')] : [];
   const queries = classScope && CLASS_SCOPED.includes(name)
     ? (classScope.length ? [query(base,where('classId','in',classScope.slice(0,30)),...newest,limit(max))] : [])
-    : [query(base,...newest,limit(max))];
+    : [query(base,...newest,...(max?[limit(max)]:[]))];
   const snaps = await Promise.all(queries.map(q=>getDocs(q)));
   return snaps.flatMap(s=>s.docs.flatMap(d=>name==='attendance' ? attendanceRows(d.id,d.data()) : [{id:d.id,...d.data()}]));
 }
@@ -279,4 +279,29 @@ export async function searchStudents(schoolId,term,classId=''){
     getDocs(query(col(schoolId,'students'),...conditions,where('admissionNo','==',term),limit(1)))
   ]);
   return [...new Map([...byNumber.docs,...byName.docs].map(d=>[d.id,{id:d.id,...d.data()}])).values()];
+}
+
+// Every record dated within [from, to] (YYYY-MM-DD), newest first.
+export async function getBetween(schoolId,name,from,to){
+  const scoped = classScope && CLASS_SCOPED.includes(name);
+  if(scoped && !classScope.length) return [];
+  const s = await getDocs(query(col(schoolId,name),...(scoped?[where('classId','in',classScope.slice(0,30))]:[]),
+    where('date','>=',from),where('date','<=',to),orderBy('date','desc')));
+  return s.docs.flatMap(d=>name==='attendance' ? attendanceRows(d.id,d.data()) : [{id:d.id,...d.data()}]);
+}
+
+// Record count and total amount, added up on the server.
+export async function getTotals(schoolId,name,filters={}){
+  const conditions = Object.entries(filters).map(([field,value])=>where(field,'==',value));
+  const s = await getAggregateFromServer(query(col(schoolId,name),...conditions),{records:count(),total:sum('amount')});
+  return s.data();
+}
+
+export async function getTopSummaries(schoolId,yearId,max=15){
+  const s = await getDocs(query(col(schoolId,'summaries'),where('yearId','==',yearId),orderBy('ALL.schoolRank.rank'),limit(max)));
+  return s.docs.map(d=>d.data());
+}
+
+export async function findStudentByAdmission(schoolId,admissionNo){
+  return findStudent(schoolId,String(admissionNo||'').trim());
 }
