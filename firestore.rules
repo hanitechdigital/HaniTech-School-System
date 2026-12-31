@@ -30,17 +30,17 @@ service cloud.firestore {
 
     // Keep the next three functions in step with js/permissions.js.
     function canRead(role, name) {
-      return (role == 'registrar' && name in ['students', 'classes', 'subjects', 'teachers', 'attendance', 'exams', 'results'])
+      return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects', 'teachers', 'attendance', 'exams', 'results'])
         || (role == 'finance' && name in ['students', 'payments', 'expenses', 'payroll'])
         || (role == 'teacher' && name in ['students', 'classes', 'subjects', 'attendance', 'exams', 'results']);
     }
     function canCreateOrUpdate(role, name) {
-      return (role == 'registrar' && name in ['students', 'classes', 'subjects'])
+      return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects'])
         || (role == 'finance' && name in ['expenses', 'payroll'])
         || (role == 'teacher' && name in ['attendance', 'exams', 'results']);
     }
     function canDelete(role, name) {
-      return (role == 'registrar' && name in ['students', 'classes', 'subjects'])
+      return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects'])
         || (role == 'finance' && name in ['expenses', 'payroll']);
     }
 

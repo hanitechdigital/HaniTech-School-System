@@ -1,4 +1,5 @@
 import {db} from './firebase.js';
+import {DEFAULT_ACADEMIC_YEAR,NEEDS_STUDENT,MAY_HAVE_STUDENT,yearKey,classKey,admissionOf,linkFields} from './links.js';
 import {
   collection,doc,getDoc,getDocs,query,where,orderBy,limit,addDoc,updateDoc,deleteDoc,serverTimestamp,writeBatch
 } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
@@ -72,26 +73,102 @@ export async function getSchoolCollection(schoolId,name,max=500){
   return s.docs.map(d=>({id:d.id,...d.data()}));
 }
 
+const isLinked = name => NEEDS_STUDENT.includes(name) || MAY_HAVE_STUDENT.includes(name);
+const col = (schoolId,name) => collection(db,'schoolData',schoolId,name);
+const rec = (schoolId,name,id) => doc(db,'schoolData',schoolId,name,id);
+
+async function currentYear(schoolId){
+  const school = await getSchool(schoolId);
+  return yearKey(school.academicYear || DEFAULT_ACADEMIC_YEAR);
+}
+
+async function findStudent(schoolId,admissionNo){
+  if(!admissionNo) return null;
+  const s = await getDocs(query(col(schoolId,'students'),where('admissionNo','==',admissionNo),limit(1)));
+  return s.docs.length ? {id:s.docs[0].id,...s.docs[0].data()} : null;
+}
+
+async function studentsByAdmission(schoolId){
+  const s = await getDocs(col(schoolId,'students'));
+  return new Map(s.docs.map(d=>[String(d.data().admissionNo||'').trim(),{id:d.id,...d.data()}]));
+}
+
+// The enrollment records which class a student was in for a given academic year.
+function enrollment(schoolId,yearId,studentId,student){
+  return [rec(schoolId,'enrollments',`${yearId}_${studentId}`),
+    {studentId,yearId,classId:classKey(student.grade,student.section),grade:student.grade||'',section:student.section||'',updatedAt:serverTimestamp()}];
+}
+
 export async function addSchoolRecord(schoolId,name,data){
-  return addDoc(collection(db,'schoolData',schoolId,name),{...data,createdAt:serverTimestamp()});
+  if(name === 'students'){
+    const admissionNo = String(data.admissionNo||'').trim();
+    if(await findStudent(schoolId,admissionNo)) throw new Error(`Admission number "${admissionNo}" is already used.`);
+    const yearId = await currentYear(schoolId), ref = doc(col(schoolId,name)), batch = writeBatch(db);
+    batch.set(ref,{...data,admissionNo,createdAt:serverTimestamp()});
+    batch.set(...enrollment(schoolId,yearId,ref.id,data));
+    await batch.commit();
+    return ref;
+  }
+  let links = {};
+  if(isLinked(name)){
+    const student = await findStudent(schoolId,admissionOf(name,data));
+    links = linkFields(name,data,student,await currentYear(schoolId),true);
+  }
+  return addDoc(col(schoolId,name),{...data,...links,createdAt:serverTimestamp()});
 }
 
 export async function updateSchoolRecord(schoolId,name,recordId,data){
-  return updateDoc(doc(db,'schoolData',schoolId,name,recordId),{...data,updatedAt:serverTimestamp()});
+  if(name === 'students'){
+    const admissionNo = String(data.admissionNo||'').trim();
+    const other = await findStudent(schoolId,admissionNo);
+    if(other && other.id !== recordId) throw new Error(`Admission number "${admissionNo}" is already used.`);
+    const yearId = await currentYear(schoolId), batch = writeBatch(db);
+    batch.update(rec(schoolId,name,recordId),{...data,admissionNo,updatedAt:serverTimestamp()});
+    batch.set(...enrollment(schoolId,yearId,recordId,data));
+    return batch.commit();
+  }
+  let links = {};
+  if(isLinked(name)){
+    const student = await findStudent(schoolId,admissionOf(name,data));
+    links = linkFields(name,data,student,null,false);
+  }
+  return updateDoc(rec(schoolId,name,recordId),{...data,...links,updatedAt:serverTimestamp()});
 }
 
 export async function deleteSchoolRecord(schoolId,name,recordId){
-  return deleteDoc(doc(db,'schoolData',schoolId,name,recordId));
+  if(name === 'students'){
+    const batch = writeBatch(db);
+    batch.delete(rec(schoolId,name,recordId));
+    batch.delete(rec(schoolId,'enrollments',`${await currentYear(schoolId)}_${recordId}`));
+    return batch.commit();
+  }
+  return deleteDoc(rec(schoolId,name,recordId));
 }
 
 export async function addSchoolRecordsBatch(schoolId,name,records){
-  const chunkSize = 450;
-  for(let i=0; i<records.length; i+=chunkSize){
-    const slice = records.slice(i, i+chunkSize);
+  const yearId = (name === 'students' || isLinked(name)) ? await currentYear(schoolId) : null;
+  const students = (name === 'students' || isLinked(name)) ? await studentsByAdmission(schoolId) : null;
+
+  // Check every row before writing any, so a bad row does not leave half an import behind.
+  const prepared = records.map((item,i)=>{
+    if(name === 'students'){
+      const admissionNo = String(item.admissionNo||'').trim();
+      if(students.has(admissionNo)) throw new Error(`Row ${i+1}: admission number "${admissionNo}" is already used.`);
+      students.set(admissionNo,item);
+      return {...item,admissionNo};
+    }
+    if(!isLinked(name)) return item;
+    try{ return {...item,...linkFields(name,item,students.get(admissionOf(name,item)),yearId,true)}; }
+    catch(e){ throw new Error(`Row ${i+1}: ${e.message}`); }
+  });
+
+  const chunkSize = name === 'students' ? 225 : 450; // each student is two writes
+  for(let i=0; i<prepared.length; i+=chunkSize){
     const batch = writeBatch(db);
-    for(const item of slice){
-      const ref = doc(collection(db,'schoolData',schoolId,name));
+    for(const item of prepared.slice(i, i+chunkSize)){
+      const ref = doc(col(schoolId,name));
       batch.set(ref,{...item,createdAt:serverTimestamp()});
+      if(name === 'students') batch.set(...enrollment(schoolId,yearId,ref.id,item));
     }
     await batch.commit();
   }
