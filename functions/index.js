@@ -1,4 +1,5 @@
 const {onCall,HttpsError}=require('firebase-functions/v2/https');
+const {createHash}=require('node:crypto');
 const {initializeApp}=require('firebase-admin/app');
 const {getAuth}=require('firebase-admin/auth');
 const {getFirestore,FieldValue}=require('firebase-admin/firestore');
@@ -113,6 +114,25 @@ exports.changeTemporaryPassword=onCall({region:'us-central1',cors:true},async re
 });
 
 // Students and parents never read school collections directly: this returns only their own students' records.
+// One student's current-year record, as shown to families.
+async function studentReport(root,yearId,id,withPayments){
+  const s=(await db.doc(`${root}/students/${id}`).get()).data();
+  if(!s)return null;
+  const own=async name=>(await db.collection(`${root}/${name}`).where('studentId','==',id).get()).docs.map(d=>d.data()).filter(x=>x.yearId===yearId);
+  const [results,payments,summary,sheets]=await Promise.all([
+    own('results'),withPayments?own('payments'):[],
+    db.doc(`${root}/summaries/${yearId}_${id}`).get(),
+    db.collection(`${root}/attendance`).where('classId','==',s.classId||'-').get()
+  ]);
+  const attendance={Present:0,Absent:0,Late:0,Excused:0};
+  for(const d of sheets.docs){const x=d.data(),e=x.entries&&x.entries[id];if(e&&x.yearId===yearId&&e.status in attendance)attendance[e.status]++;}
+  const rank=summary.data()&&summary.data().ALL;
+  return {fullName:s.fullName||'',admissionNo:s.admissionNo||'',grade:s.grade||'',section:s.section||'',attendance,
+    rank:rank?{avg:rank.avg,sectionRank:rank.sectionRank,gradeRank:rank.gradeRank,schoolRank:rank.schoolRank}:null,
+    results:results.map(r=>({subject:r.subject||'',semester:r.semester||'',exam:r.exam||'',score:r.score,maxScore:r.maxScore})),
+    payments:payments.map(x=>({date:x.date||'',feeType:x.feeType||'',period:x.period||'',amount:x.amount||0,balance:x.balance||0}))};
+}
+
 exports.myPortal=onCall({region:'us-central1',cors:true},async request=>{
   if(!request.auth)throw new HttpsError('unauthenticated','Sign in first.');
   const p=(await db.doc(`users/${request.auth.uid}`).get()).data();
@@ -120,22 +140,49 @@ exports.myPortal=onCall({region:'us-central1',cors:true},async request=>{
   const school=(await db.doc(`schools/${p.schoolId}`).get()).data();
   if(!school||school.active!==true)throw new HttpsError('permission-denied','This school account is deactivated.');
   const root=`schoolData/${p.schoolId}`,yearId=yearKey(school.academicYear);
-  const own=async(name,id)=>(await db.collection(`${root}/${name}`).where('studentId','==',id).get()).docs.map(d=>d.data()).filter(x=>x.yearId===yearId);
-  const students=await Promise.all((p.studentIds||[]).slice(0,10).map(async id=>{
-    const s=(await db.doc(`${root}/students/${id}`).get()).data();
-    if(!s)return null;
-    const [results,payments,summary,sheets]=await Promise.all([
-      own('results',id),own('payments',id),
-      db.doc(`${root}/summaries/${yearId}_${id}`).get(),
-      db.collection(`${root}/attendance`).where('classId','==',s.classId||'-').get()
-    ]);
-    const attendance={Present:0,Absent:0,Late:0,Excused:0};
-    for(const d of sheets.docs){const x=d.data(),e=x.entries&&x.entries[id];if(e&&x.yearId===yearId&&e.status in attendance)attendance[e.status]++;}
-    const rank=summary.data()&&summary.data().ALL;
-    return {fullName:s.fullName||'',admissionNo:s.admissionNo||'',grade:s.grade||'',section:s.section||'',attendance,
-      rank:rank?{avg:rank.avg,sectionRank:rank.sectionRank,gradeRank:rank.gradeRank,schoolRank:rank.schoolRank}:null,
-      results:results.map(r=>({subject:r.subject||'',semester:r.semester||'',exam:r.exam||'',score:r.score,maxScore:r.maxScore})),
-      payments:payments.map(x=>({date:x.date||'',feeType:x.feeType||'',period:x.period||'',amount:x.amount||0,balance:x.balance||0}))};
-  }));
+  const students=await Promise.all((p.studentIds||[]).slice(0,10).map(id=>studentReport(root,yearId,id,true)));
   return {schoolName:school.name||'',students:students.filter(Boolean)};
+});
+
+// Result lookup without an account: admission number plus the parent phone saved on the student.
+// Admission numbers are easy to guess, so the phone is required and wrong tries are limited.
+const PUBLIC={region:'us-central1',cors:true,maxInstances:10};
+const WINDOW_MS=15*60*1000;
+const attemptRef=key=>db.doc(`publicAttempts/${createHash('sha256').update(key).digest('hex')}`);
+// Counts the try before the answer is checked, so parallel guesses cannot slip past the limit.
+const reserve=(ref,max)=>db.runTransaction(async t=>{
+  const x=(await t.get(ref)).data(),now=Date.now(),fresh=!x||now-x.since>WINDOW_MS;
+  if(!fresh&&x.count>=max)throw new HttpsError('resource-exhausted','Too many attempts. Try again in 15 minutes.');
+  t.set(ref,{since:fresh?now:x.since,count:fresh?1:x.count+1});
+});
+const release=ref=>db.runTransaction(async t=>{const x=(await t.get(ref)).data();if(x)t.set(ref,{since:x.since,count:Math.max(0,x.count-1)});});
+// 0911..., +251911... and 251 911 ... are the same number.
+const phoneKey=value=>{const d=String(value||'').replace(/\D/g,'');return d.length>=9?d.slice(-9):'';};
+
+exports.publicSchools=onCall(PUBLIC,async()=>{
+  const snap=await db.collection('schools').where('active','==',true).get();
+  return {schools:snap.docs.map(d=>({id:d.id,name:d.data().name||''})).sort((a,b)=>a.name.localeCompare(b.name))};
+});
+
+exports.publicResult=onCall(PUBLIC,async request=>{
+  const d=request.data||{};
+  const schoolId=typeof d.schoolId==='string'?d.schoolId:'',admissionNo=typeof d.admissionNo==='string'?d.admissionNo.trim():'',phone=phoneKey(d.phone);
+  if(!/^[A-Za-z0-9_-]{1,128}$/.test(schoolId)||!admissionNo||admissionNo.length>50||!phone)throw new HttpsError('invalid-argument','Choose the school and enter the admission number and parent phone.');
+  const student=attemptRef(`student|${schoolId}|${admissionNo.toUpperCase()}`),caller=attemptRef(`ip|${(request.rawRequest&&request.rawRequest.ip)||''}`);
+  await reserve(caller,30);
+  await reserve(student,5);
+  // One message for every kind of miss, so it cannot be used to discover admission numbers.
+  const miss=()=>new HttpsError('not-found','The information does not match. Check the admission number and phone, or contact the school.');
+  const school=(await db.doc(`schools/${schoolId}`).get()).data();
+  if(!school||school.active!==true)throw miss();
+  const root=`schoolData/${schoolId}`,students=db.collection(`${root}/students`);
+  let found=[];
+  for(const value of new Set([admissionNo,admissionNo.toUpperCase()])){
+    found=(await students.where('admissionNo','==',value).limit(5).get()).docs;
+    if(found.length)break;
+  }
+  const match=found.find(x=>phoneKey(x.data().guardianPhone)===phone);
+  if(!match)throw miss();
+  await Promise.all([student.delete(),release(caller)]);
+  return {schoolName:school.name||'',student:await studentReport(root,yearKey(school.academicYear),match.id,false)};
 });

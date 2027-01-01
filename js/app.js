@@ -731,18 +731,55 @@ function superSettingsPage(root){
    ========================================================= */
 async function portalPage(root){
   const {data} = await httpsCallable(functions,'myPortal')();
+  root.innerHTML = welcome(`Welcome, ${escapeHTML(session.profile.name||'')}`, escapeHTML(data.schoolName)) + (data.students.map(s=>studentCard(s,true)).join('') || '<div class="card empty">No student is linked to this account. Contact the school.</div>');
+}
+
+// One student's record, used by the family portal and the public result lookup.
+function studentCard(s,withPayments){
   const table = (heads,rows,empty)=>`<div class="table-wrap"><table><thead><tr>${heads.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(v=>`<td>${escapeHTML(v)}</td>`).join('')}</tr>`).join('')||`<tr><td colspan="${heads.length}" class="empty">${empty}</td></tr>`}</tbody></table></div>`;
   const rankText = r => r ? `${r.rank} / ${r.total}` : '—';
-  root.innerHTML = welcome(`Welcome, ${escapeHTML(session.profile.name||'')}`, escapeHTML(data.schoolName)) + (data.students.map(s=>`
-    <div class="card" style="margin-bottom:16px">
+  return `<div class="card" style="margin-bottom:16px">
       <div class="card-head"><h3>${escapeHTML(s.fullName)} · ${escapeHTML(s.grade)} ${escapeHTML(s.section)} · ${escapeHTML(s.admissionNo)}</h3></div>
       <p>${s.rank ? `Average <b>${s.rank.avg.toFixed(1)}%</b> · Section rank ${rankText(s.rank.sectionRank)} · Grade rank ${rankText(s.rank.gradeRank)}` : 'Rankings have not been calculated yet.'}</p>
       <p>Attendance: ${Object.entries(s.attendance).map(([k,v])=>`${k} <b>${v}</b>`).join(' · ')}</p>
       <h4>Results</h4>
       ${table(['Subject','Semester','Exam','Score'], s.results.map(r=>[r.subject,r.semester,r.exam,`${r.score} / ${r.maxScore}`]), 'No results yet.')}
-      <h4>Payments</h4>
-      ${table(['Date','Fee','Period','Paid','Balance'], s.payments.map(p=>[p.date,p.feeType,p.period,formatMoney(p.amount),formatMoney(p.balance)]), 'No payments recorded.')}
-    </div>`).join('') || '<div class="card empty">No student is linked to this account. Contact the school.</div>');
+      ${withPayments?`<h4>Payments</h4>
+      ${table(['Date','Fee','Period','Paid','Balance'], s.payments.map(p=>[p.date,p.feeType,p.period,formatMoney(p.amount),formatMoney(p.balance)]), 'No payments recorded.')}`:''}
+    </div>`;
+}
+
+// Parents and students check results without an account: school, admission number and parent phone.
+async function showResultLookup(){
+  app.innerHTML=`<div class="login-shell"><section class="login-panel" style="grid-column:1/-1"><div class="login-box" style="max-width:720px;width:100%">
+    <div class="brand-mark">HY</div><h2>ውጤት ለማየት · Check results</h2><p>የተማሪ መለያ ቁጥር እና ለት/ቤቱ የተሰጠውን የወላጅ ስልክ ያስገቡ።</p>
+    <form id="lookup-form">
+      <div class="field"><label>ት/ቤት · School</label><select name="schoolId" required><option value="">Loading…</option></select></div>
+      <div class="field"><label>የመለያ ቁጥር · Admission number</label><input name="admissionNo" required maxlength="50" autocomplete="off"></div>
+      <div class="field"><label>የወላጅ ስልክ · Parent phone</label><input name="phone" type="tel" required placeholder="09…"></div>
+      <div class="error" id="lookup-error"></div>
+      <button class="btn" type="submit">ውጤት አሳይ · Show results</button>
+      <button class="btn secondary" type="button" id="lookup-back">ተመለስ · Back to sign in</button>
+    </form>
+    <div id="lookup-result" style="margin-top:16px"></div>
+  </div></section></div>`;
+  $('#lookup-back').onclick=()=>showLogin();
+  const form=$('#lookup-form'), error=$('#lookup-error'), result=$('#lookup-result');
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const button=form.querySelector('[type="submit"]');
+    button.disabled=true; error.textContent=''; result.innerHTML='';
+    try{
+      const {data}=await httpsCallable(functions,'publicResult')(Object.fromEntries(new FormData(form)));
+      result.innerHTML=`<p><b>${escapeHTML(data.schoolName)}</b></p>${studentCard(data.student,false)}`;
+    }catch(err){ error.textContent=err.message; }
+    button.disabled=false;
+  };
+  try{
+    const {data}=await httpsCallable(functions,'publicSchools')();
+    form.schoolId.innerHTML='<option value="">-- ት/ቤት ይምረጡ --</option>'+data.schools.map(x=>`<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join('');
+    if(data.schools.length===1) form.schoolId.value=data.schools[0].id;
+  }catch(err){ error.textContent=err.message; }
 }
 
 /* =========================================================
@@ -2654,11 +2691,13 @@ function showLogin(message=''){
           <div class="error" id="login-error">${escapeHTML(message)}</div>
           <button class="btn" type="submit">Sign in securely</button>
         </form>
+        <button class="btn secondary" type="button" id="check-results" style="width:100%;margin-top:12px">📄 ውጤት ለማየት (ወላጅ / ተማሪ)</button>
         <p class="footer-note">Access is controlled by your assigned role and school.</p>
       </div>
     </section>
   </div>`;
 
+  $('#check-results').onclick=()=>showResultLookup();
   $('#login-form').onsubmit=async e=>{
     e.preventDefault();
     const f=e.currentTarget,button=f.querySelector('button');
