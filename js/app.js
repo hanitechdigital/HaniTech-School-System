@@ -3,6 +3,7 @@ import {can} from './permissions.js';
 import {classKey,yearKey} from './links.js';
 import {uploadPhoto,removePhoto,isNewPhoto} from './photos.js';
 import {login,logout,sendReset,watchSession} from './auth.js';
+import {payrollPage} from './payroll.js';
 import {
   DEFAULT_GRADING_SCALE,
   DEFAULT_FEE_PACKAGES,
@@ -328,6 +329,8 @@ async function renderPage(){
     if(activePage==='reports') return schoolReportsPage(root);
     if(activePage==='settings') return schoolSettingsPage(root);
     if(activePage==='users') return usersPage(root);
+    if(activePage==='payroll') return await payrollPage(root,{schoolId:session.profile.schoolId, welcome, isAdmin:role()==='school_admin',
+      allow:(action,name)=>can(role(),action,name)});
     return recordsPage(root,activePage);
   }catch(e){
     root.innerHTML=`<div class="card"><b>Unable to load this section</b><p class="muted">${escapeHTML(e.message)}</p></div>`;
@@ -2208,7 +2211,7 @@ async function schoolReportsPage(root){
         <div class="table-wrap"><table><thead><tr><th>Category</th><th>Records</th><th>Total Amount</th></tr></thead><tbody>
           <tr><td><b>Student Fee Payments</b></td><td>${payments.records}</td><td style="color:var(--green)"><b>+${formatMoney(totalFees)}</b></td></tr>
           <tr><td><b>School Expenses</b></td><td>${expenses.records}</td><td style="color:var(--red)">-${formatMoney(totalExp)}</td></tr>
-          <tr><td><b>Staff Payroll (Paid)</b></td><td>${payroll.records}</td><td style="color:var(--red)">-${formatMoney(totalPay)}</td></tr>
+          <tr><td><b>Staff Payroll (Paid, incl. tax & pension)</b></td><td>${payroll.records}</td><td style="color:var(--red)">-${formatMoney(totalPay)}</td></tr>
           <tr><td><b>Net Balance</b></td><td>—</td><td><b>${formatMoney(totalFees - totalExp - totalPay)}</b></td></tr>
         </tbody></table></div>
       </div>

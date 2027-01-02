@@ -56,6 +56,7 @@ export async function updateSchoolSettings(schoolId,settings){
   if(settings.passMark !== undefined) payload.passMark = Number(settings.passMark) || 50;
   if(Array.isArray(settings.gradingScale)) payload.gradingScale = settings.gradingScale;
   if(Array.isArray(settings.feePackages)) payload.feePackages = settings.feePackages;
+  if(settings.payrollSettings) payload.payrollSettings = settings.payrollSettings;
   return updateDoc(doc(db,'schools',schoolId),payload);
 }
 
@@ -239,6 +240,15 @@ export async function addSchoolRecordsBatch(schoolId,name,records){
       }
     }
     for(const [classId,ids] of joined) batch.set(...roster(schoolId,classId,arrayUnion,ids));
+    await batch.commit();
+  }
+}
+
+// Writes records under chosen IDs, so preparing the same thing twice updates it instead of duplicating.
+export async function saveRecords(schoolId,name,records){
+  for(let i=0;i<records.length;i+=400){
+    const batch = writeBatch(db);
+    for(const r of records.slice(i,i+400)) batch.set(doc(col(schoolId,name),r.id),{...r.data,updatedAt:serverTimestamp()},{merge:true});
     await batch.commit();
   }
 }

@@ -56,17 +56,17 @@ service cloud.firestore {
     }
     function canRead(role, name) {
       return (role == 'registrar' && name in ['enrollments', 'students', 'classes', 'subjects', 'teachers', 'attendance', 'exams', 'results', 'summaries', 'rosters'])
-        || (role == 'finance' && name in ['students', 'classes', 'payments', 'expenses', 'payroll'])
+        || (role == 'finance' && name in ['students', 'classes', 'payments', 'expenses', 'payroll', 'staff'])
         || (role == 'teacher' && name in ['classes', 'subjects', 'exams']);
     }
     function canCreateOrUpdate(role, name) {
       return (role == 'registrar' && name in ['rosters', 'enrollments', 'students', 'classes', 'subjects'])
-        || (role == 'finance' && name in ['expenses', 'payroll'])
+        || (role == 'finance' && name in ['expenses', 'payroll', 'staff'])
         || (role == 'teacher' && name == 'exams');
     }
     function canDelete(role, name) {
       return (role == 'registrar' && name in ['rosters', 'enrollments', 'students', 'classes', 'subjects'])
-        || (role == 'finance' && name in ['expenses', 'payroll']);
+        || (role == 'finance' && name in ['expenses', 'payroll', 'staff']);
     }
 
     match /users/{uid} {
@@ -85,7 +85,7 @@ service cloud.firestore {
         || (schoolRole(schoolId) == 'school_admin'
           && request.resource.data.diff(resource.data).affectedKeys()
             .hasOnly(['name', 'email', 'phone', 'address', 'logoUrl',
-                      'academicYear', 'passMark', 'gradingScale', 'feePackages', 'updatedAt'])
+                      'academicYear', 'passMark', 'gradingScale', 'feePackages', 'payrollSettings', 'updatedAt'])
           && request.resource.data.name is string
           && request.resource.data.name.size() > 0
           && request.resource.data.email is string
