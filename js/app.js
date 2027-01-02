@@ -6,6 +6,7 @@ import {login,logout,sendReset,watchSession} from './auth.js';
 import {payrollPage} from './payroll.js';
 import {announcementsPage} from './announcements.js';
 import {promotionPage} from './promotion.js';
+import {attendanceReport} from './attendance-report.js';
 import {
   DEFAULT_GRADING_SCALE,
   DEFAULT_FEE_PACKAGES,
@@ -1174,7 +1175,7 @@ async function attendancePage(root){
   const deletable = canDelete('attendance');
 
   root.innerHTML = welcome('Attendance','Track daily student & staff attendance or mark an entire class at once.',
-    writable ? `<div class="actions"><button class="btn secondary" id="bulk-att-btn">✓ Bulk Class Attendance</button><button class="btn" id="add-att-btn">＋ Single Record</button></div>` : ''
+    `<div class="actions"><button class="btn secondary" id="att-report-btn">📊 Monthly report</button>${writable?'<button class="btn secondary" id="bulk-att-btn">✓ Bulk Class Attendance</button><button class="btn" id="add-att-btn">＋ Single Record</button>':''}</div>`
   ) +
   `<div class="card">
     <div class="toolbar">
@@ -1193,6 +1194,8 @@ async function attendancePage(root){
       </table>
     </div>
   </div>`;
+
+  $('#att-report-btn').onclick = ()=>attendanceReport({schoolId:id, schoolName:schoolCache?.name||'', classes:classList, month:day.slice(0,7)});
 
   const draw = () => {
     const q = $('#att-search').value.toLowerCase();
