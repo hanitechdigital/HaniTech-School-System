@@ -1,6 +1,15 @@
 // English / Amharic interface. Pages are written in English; in Amharic mode the text is swapped on screen.
 // Only exact interface phrases below are translated, so names and other school data stay as typed.
 const AM = {
+ "Log Attendance Record": "ክትትል መዝግብ",
+ "Student / Staff Name": "የተማሪ / ሰራተኛ ስም",
+ "Admission / Employee ID": "የተማሪ / የሰራተኛ መለያ",
+ "Academic Workspace": "የትምህርት ስራ",
+ "Manage students, teachers, classes, attendance, semester results and annual report cards.": "ተማሪ፣ አስተማሪ፣ ክፍል፣ ክትትል፣ ውጤት እና ሪፖርት ካርድ ያስተዳድሩ።",
+ "Finance & Reports": "ሂሳብ እና ሪፖርት",
+ "Track student fee payments, school expenses, staff payroll and printable summary reports.": "የተማሪ ክፍያ፣ ወጪ፣ ደመወዝ እና ሪፖርቶችን ይከታተሉ።",
+ "Daily Attendance": "ዕለታዊ ክትትል",
+ "Results & Report Cards": "ውጤት እና ሪፖርት ካርድ",
  "Total Fees Collected": "የተሰበሰበ ክፍያ",
  "Total Expenses": "ጠቅላላ ወጪ",
  "Net Balance": "የተጣራ ቀሪ",
