@@ -6,8 +6,10 @@ export const DEFAULT_PAYROLL_SETTINGS = {
   ],
   employeePension: 7,   // % of basic salary
   employerPension: 11,  // % of basic salary
-  pensionBeforeTax: false
+  pensionBeforeTax: false,
+  calendar: 'gregorian' // or 'ethiopian'
 };
+export const GREG_MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 export const ETH_MONTHS = ['Meskerem','Tikimt','Hidar','Tahsas','Tir','Yekatit','Megabit','Miazia','Ginbot','Sene','Hamle','Nehase'];
 
 const money = v => Math.round((Number(v)||0)*100)/100;

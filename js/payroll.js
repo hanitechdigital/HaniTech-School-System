@@ -1,9 +1,10 @@
-// Payroll: staff salaries, one record per person per Ethiopian month, payslips and export.
+// Payroll: staff salaries, one record per person per month, payslips and export.
 import {$,toast,escapeHTML,modal} from './ui.js';
 import {getSchool,getSchoolCollection,addSchoolRecord,updateSchoolRecord,deleteSchoolRecord,getWhere,saveRecords,updateSchoolSettings} from './data.js';
-import {DEFAULT_PAYROLL_SETTINGS,ETH_MONTHS,computePay} from './payroll-calc.js';
+import {DEFAULT_PAYROLL_SETTINGS,ETH_MONTHS,GREG_MONTHS,computePay} from './payroll-calc.js';
 
-let view = {tab:'month', year:null, month:null};
+let view = {tab:'month', year:null, month:null, calendar:null};
+let months = GREG_MONTHS;
 
 function ethiopianToday(){
   const parts = new Intl.DateTimeFormat('en-u-ca-ethiopic',{year:'numeric',month:'numeric'}).formatToParts(new Date());
@@ -12,14 +13,17 @@ function ethiopianToday(){
 }
 const num = v => Number(v||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 const monthKey = () => `${view.year}-${String(view.month).padStart(2,'0')}`;
-const monthLabel = () => `${ETH_MONTHS[view.month-1]} ${view.year}`;
+const monthLabel = () => `${months[view.month-1]} ${view.year}`;
+const currentMonth = calendar => calendar==='ethiopian' ? ethiopianToday() : {year:new Date().getFullYear(), month:new Date().getMonth()+1};
 
 export async function payrollPage(root,ctx){
   const {schoolId,welcome,allow,isAdmin} = ctx;
-  if(!view.year) Object.assign(view,ethiopianToday());
+  const school = await getSchool(schoolId);
+  const calendar = school.payrollSettings?.calendar || DEFAULT_PAYROLL_SETTINGS.calendar;
+  months = calendar==='ethiopian' ? ETH_MONTHS : GREG_MONTHS;
+  if(view.calendar!==calendar) Object.assign(view,currentMonth(calendar),{calendar});
   const key = monthKey();
-  const [school,staff,records] = await Promise.all([
-    getSchool(schoolId),
+  const [staff,records] = await Promise.all([
     getSchoolCollection(schoolId,'staff',1000),
     getWhere(schoolId,'payroll',{monthKey:key})
   ]);
@@ -30,7 +34,7 @@ export async function payrollPage(root,ctx){
   const total = field => records.reduce((sum,r)=>sum+Number(r[field]||0),0);
 
   root.innerHTML = welcome('Payroll','Staff salaries, income tax, pension and payslips.',
-    `<div class="actions">${isAdmin?'<button class="btn secondary" id="pay-rates">⚙ Tax & pension rates</button>':''}</div>`) +
+    `<div class="actions">${isAdmin?'<button class="btn secondary" id="pay-rates">⚙ Payroll settings</button>':''}</div>`) +
   `<div class="toolbar">
     <button class="btn small ${view.tab==='month'?'dark':'secondary'}" data-ptab="month">Monthly payroll</button>
     <button class="btn small ${view.tab==='staff'?'dark':'secondary'}" data-ptab="staff">Staff & salaries (${staff.length})</button>
@@ -44,7 +48,7 @@ export async function payrollPage(root,ctx){
   function drawMonth(){
     $('#pay-view').innerHTML = `<div class="card">
       <div class="toolbar">
-        <select class="filter-select" id="pay-month">${ETH_MONTHS.map((m,i)=>`<option value="${i+1}" ${i+1===view.month?'selected':''}>${m}</option>`).join('')}</select>
+        <select class="filter-select" id="pay-month">${months.map((m,i)=>`<option value="${i+1}" ${i+1===view.month?'selected':''}>${m}</option>`).join('')}</select>
         <input class="search" id="pay-year" type="number" min="2000" max="2100" value="${view.year}" style="max-width:110px">
         ${allow('c','payroll')?`<button class="btn" id="pay-prepare">Prepare / update payroll</button>`:''}
         ${records.length?'<button class="btn secondary" id="pay-export">⬇ Excel</button>':''}
@@ -193,7 +197,10 @@ export async function payrollPage(root,ctx){
   }
 
   function ratesModal(){
-    const m = modal('Tax & pension rates',`<form id="rates-form">
+    const m = modal('Payroll settings',`<form id="rates-form">
+      <div class="field"><label>Months used for payroll</label><select name="calendar">
+        <option value="gregorian">January – December</option>
+        <option value="ethiopian" ${settings.calendar==='ethiopian'?'selected':''}>Meskerem – Nehase</option></select></div>
       <p class="hint">Please have your accountant confirm these. Income tax is charged band by band on basic salary plus allowance.</p>
       ${settings.brackets.map(([limit,rate],i)=>`<div class="form-row">
         <div class="field"><label>Up to (ETB)</label><input data-limit="${i}" type="number" min="0" value="${limit??''}" placeholder="and above" ${limit===null?'disabled':'required'}></div>
@@ -211,8 +218,8 @@ export async function payrollPage(root,ctx){
       const brackets = settings.brackets.map(([limit],i)=>({limit:limit===null?null:Number(f.querySelector(`[data-limit="${i}"]`).value), rate:Number(f.querySelector(`[data-rate="${i}"]`).value)}));
       if(brackets.some((b,i)=>b.limit!==null && i>0 && b.limit<=brackets[i-1].limit)) return toast('Each band must be higher than the one before.');
       try{
-        await updateSchoolSettings(schoolId,{payrollSettings:{brackets,employeePension:Number(f.employeePension.value),employerPension:Number(f.employerPension.value),pensionBeforeTax:f.pensionBeforeTax.checked}});
-        m.close(); toast('Rates saved. Press Prepare / update to apply them.'); await reload();
+        await updateSchoolSettings(schoolId,{payrollSettings:{brackets,employeePension:Number(f.employeePension.value),employerPension:Number(f.employerPension.value),pensionBeforeTax:f.pensionBeforeTax.checked,calendar:f.calendar.value}});
+        m.close(); toast('Settings saved. Press Prepare / update to apply new rates.'); await reload();
       }catch(e){ toast(e.message); }
     };
   }
