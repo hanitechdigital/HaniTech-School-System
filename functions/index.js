@@ -186,3 +186,48 @@ exports.publicResult=onCall(PUBLIC,async request=>{
   await Promise.all([student.delete(),release(caller)]);
   return {schoolName:school.name||'',student:await studentReport(root,yearKey(school.academicYear),match.id,false)};
 });
+
+// Announcements to the school's Telegram channel. Each school uses its own bot; the token is kept in
+// schoolSecrets, which the security rules give no client access to, and is never sent back.
+const TELEGRAM={region:'us-central1',cors:true,maxInstances:5};
+async function telegram(token,method,body){
+  let reply;
+  try{
+    const res=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{}),signal:AbortSignal.timeout(15000)});
+    reply=await res.json();
+  }catch(e){throw new HttpsError('unavailable','Could not reach Telegram. Try again.');} // the error text could contain the token
+  if(!reply.ok)throw new HttpsError('failed-precondition',`Telegram: ${reply.description||'request refused'}`);
+  return reply.result;
+}
+const secretRef=schoolId=>db.doc(`schoolSecrets/${schoolId}`);
+
+exports.getTelegramSettings=onCall(TELEGRAM,async request=>{
+  const admin=await requireSchoolAdmin(request);
+  const x=(await secretRef(admin.schoolId).get()).data();
+  return {connected:!!(x&&x.botToken),channel:(x&&x.channel)||''};
+});
+
+exports.saveTelegramSettings=onCall(TELEGRAM,async request=>{
+  const admin=await requireSchoolAdmin(request);
+  const d=request.data||{};
+  const token=String(d.botToken||'').trim();
+  let channel=String(d.channel||'').trim().replace(/^(https?:\/\/)?t\.me\//i,'@');
+  if(!/^\d+:[A-Za-z0-9_-]{30,}$/.test(token))throw new HttpsError('invalid-argument','Paste the bot token exactly as BotFather gave it.');
+  if(!/^(@[A-Za-z0-9_]{4,}|-100\d+)$/.test(channel))throw new HttpsError('invalid-argument','Enter the channel as @name, or its -100… number for a private channel.');
+  const me=await telegram(token,'getMe');
+  const member=await telegram(token,'getChatMember',{chat_id:channel,user_id:me.id});
+  if(member.status!=='administrator'||member.can_post_messages===false)throw new HttpsError('failed-precondition','Add the bot to the channel as an administrator who can post messages.');
+  await secretRef(admin.schoolId).set({botToken:token,channel,updatedAt:FieldValue.serverTimestamp()});
+  return {connected:true,channel};
+});
+
+exports.sendAnnouncement=onCall(TELEGRAM,async request=>{
+  const admin=await requireSchoolAdmin(request);
+  const text=String((request.data&&request.data.text)||'').trim();
+  if(!text||text.length>4000)throw new HttpsError('invalid-argument','Write a message of up to 4000 characters.');
+  const x=(await secretRef(admin.schoolId).get()).data();
+  if(!x||!x.botToken)throw new HttpsError('failed-precondition','Connect the Telegram channel first.');
+  await telegram(x.botToken,'sendMessage',{chat_id:x.channel,text});
+  await db.collection(`schoolData/${admin.schoolId}/announcements`).add({text,channel:x.channel,sentBy:admin.name||'',sentAt:new Date().toISOString(),createdAt:FieldValue.serverTimestamp()});
+  return {ok:true};
+});
