@@ -5,6 +5,7 @@ import {uploadPhoto,removePhoto,isNewPhoto} from './photos.js';
 import {login,logout,sendReset,watchSession} from './auth.js';
 import {payrollPage} from './payroll.js';
 import {announcementsPage} from './announcements.js';
+import {promotionPage} from './promotion.js';
 import {
   DEFAULT_GRADING_SCALE,
   DEFAULT_FEE_PACKAGES,
@@ -32,6 +33,7 @@ const menu=[
   ['expenses','↗','Expenses'],
   ['payroll','＄','Payroll'],
   ['reports','▥','Reports'],
+  ['promotion','⇧','Promotion'],
   ['announcements','📢','Announcements'],
   ['users','👤','Accounts'],
   ['settings','⚙','Settings']
@@ -39,7 +41,7 @@ const menu=[
 
 const ROLE_MENUS = {
   super_admin: ['dashboard','schools','reports','settings'],
-  school_admin: ['dashboard','schools','students','teachers','classes','subjects','attendance','exams','results','payments','expenses','payroll','reports','announcements','users','settings'],
+  school_admin: ['dashboard','schools','students','teachers','classes','subjects','attendance','exams','results','payments','expenses','payroll','reports','promotion','announcements','users','settings'],
   registrar: ['dashboard','students','teachers','classes','subjects','attendance','results'],
   finance: ['dashboard','students','payments','expenses','payroll'],
   teacher: ['dashboard','students','classes','subjects','attendance','exams','results'],
@@ -331,6 +333,7 @@ async function renderPage(){
     if(activePage==='reports') return schoolReportsPage(root);
     if(activePage==='settings') return schoolSettingsPage(root);
     if(activePage==='users') return usersPage(root);
+    if(activePage==='promotion') return await promotionPage(root,{schoolId:session.profile.schoolId, welcome});
     if(activePage==='announcements') return await announcementsPage(root,{schoolId:session.profile.schoolId, welcome});
     if(activePage==='payroll') return await payrollPage(root,{schoolId:session.profile.schoolId, welcome, isAdmin:role()==='school_admin',
       allow:(action,name)=>can(role(),action,name)});

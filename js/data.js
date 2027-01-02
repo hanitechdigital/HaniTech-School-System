@@ -333,3 +333,24 @@ export async function getTopSummaries(schoolId,yearId,max=15){
 export async function findStudentByAdmission(schoolId,admissionNo){
   return findStudent(schoolId,String(admissionNo||'').trim());
 }
+
+// Year-end move for one class. `moves` is [{id, target}]: target is the class moved to (the same class for a
+// repeater) or null for a student who graduates. Results of the finished year are left as they are.
+export async function promoteStudents(schoolId,{yearId,nextYearId,fromClassId,moves}){
+  for(let i=0;i<moves.length;i+=100){
+    const batch = writeBatch(db);
+    for(const {id,target} of moves.slice(i,i+100)){
+      const classId = target ? classKey(target.grade,target.section) : '';
+      batch.update(rec(schoolId,'students',id),{
+        ...(target ? {grade:target.grade,section:target.section} : {graduated:true}),
+        classId, promotedFrom:yearId, previousClassId:fromClassId, updatedAt:serverTimestamp()
+      });
+      if(classId!==fromClassId){
+        batch.set(...roster(schoolId,fromClassId,arrayRemove,[id]));
+        if(classId) batch.set(...roster(schoolId,classId,arrayUnion,[id]));
+      }
+      if(target) batch.set(...enrollment(schoolId,nextYearId,id,target));
+    }
+    await batch.commit();
+  }
+}
