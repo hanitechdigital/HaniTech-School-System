@@ -7,6 +7,8 @@ import {payrollPage} from './payroll.js';
 import {announcementsPage} from './announcements.js';
 import {promotionPage} from './promotion.js';
 import {attendanceReport} from './attendance-report.js';
+import {startLanguage} from './i18n.js';
+startLanguage();
 import {
   DEFAULT_GRADING_SCALE,
   DEFAULT_FEE_PACKAGES,
